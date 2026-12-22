@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -180,16 +181,24 @@ fun AddToPlaylistSheet(
                     style = MaterialTheme.typography.headlineSmall,
                     color = colors.inkPrimary,
                 )
-                Text(
-                    text = "+ new",
-                    style = MonoMetaStyle,
-                    color = colors.inkPrimary,
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.surface)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable(onClick = onCreateNew)
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                )
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "+ new",
+                        style = MonoMetaStyle,
+                        color = colors.inkPrimary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.surface)
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                    )
+                }
             }
 
             Spacer(Modifier.height(8.dp))
@@ -204,8 +213,9 @@ fun AddToPlaylistSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 52.dp)
                             .clickable { onSelectPlaylist(pl.id) }
-                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -275,27 +285,38 @@ fun CreatePlaylistDialog(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "cancel",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.inkSecondary,
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable(onClick = onDismiss)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                )
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "cancel",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.inkSecondary,
+                    )
+                }
                 Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "create",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.inkInverse,
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
                         .background(if (name.isNotBlank()) colors.inkPrimary else colors.inkMuted)
                         .clickable(enabled = name.isNotBlank()) { onConfirm(name) }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                )
+                        .padding(horizontal = 18.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "create",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.inkInverse,
+                    )
+                }
             }
         }
     }
@@ -311,6 +332,7 @@ private fun SheetOptionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 52.dp)
             .clickable(onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,

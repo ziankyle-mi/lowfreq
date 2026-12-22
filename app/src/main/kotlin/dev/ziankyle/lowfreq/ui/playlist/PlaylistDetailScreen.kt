@@ -10,23 +10,35 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.ziankyle.lowfreq.core.feedback.LocalTactile
 import dev.ziankyle.lowfreq.core.model.Playlist
 import dev.ziankyle.lowfreq.core.model.Track
 import dev.ziankyle.lowfreq.core.model.formatDuration
@@ -34,6 +46,7 @@ import dev.ziankyle.lowfreq.ui.components.ArtworkImage
 import dev.ziankyle.lowfreq.ui.components.EmptyNotice
 import dev.ziankyle.lowfreq.ui.components.LowfreqIcons
 import dev.ziankyle.lowfreq.ui.components.TactileIconButton
+import dev.ziankyle.lowfreq.ui.theme.LocalReducedMotion
 import dev.ziankyle.lowfreq.ui.theme.MonoIndexStyle
 import dev.ziankyle.lowfreq.ui.theme.MonoMetaStyle
 import dev.ziankyle.lowfreq.ui.theme.lowfreqColors
@@ -51,13 +64,81 @@ fun PlaylistDetailScreen(
     onMoveTrack: (Int, Int) -> Unit,
     onRemoveTrack: (String) -> Unit,
     contentBottomPadding: Dp,
+    predictiveBackProgress: Float = 0f,
+    predictiveBackSwipeFromLeft: Boolean = true,
 ) {
     val colors = lowfreqColors
+    val tactile = LocalTactile.current
+    val reducedMotion = LocalReducedMotion.current
     val totalMs = tracks.sumOf { it.durationMs }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+
+    val backScale = if (reducedMotion) 1f else 1f - (predictiveBackProgress * 0.065f)
+    val backShiftPx = with(LocalDensity.current) {
+        val dir = if (predictiveBackSwipeFromLeft) 1f else -1f
+        (predictiveBackProgress * 22f * dir).dp.toPx()
+    }
+    val backRadius = (predictiveBackProgress * 24f).dp
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = colors.surfaceElevated,
+            shape = RoundedCornerShape(18.dp),
+            title = {
+                Text(
+                    text = "delete \"${playlist.name}\"?",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = colors.inkPrimary,
+                )
+            },
+            text = {
+                Text(
+                    text = "this removes the playlist only. your liked songs and offline files stay intact.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.inkSecondary,
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteConfirm = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = "cancel",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.inkSecondary,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        tactile?.remove()
+                        onDeletePlaylist()
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = "delete",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.accent,
+                    )
+                }
+            },
+        )
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                scaleX = backScale
+                scaleY = backScale
+                translationX = backShiftPx
+            }
+            .clip(RoundedCornerShape(backRadius))
             .background(colors.ground),
     ) {
         Row(
@@ -82,7 +163,10 @@ fun PlaylistDetailScreen(
                 contentDescription = "delete playlist",
                 tint = colors.accent,
                 iconSize = 18.dp,
-                onClick = onDeletePlaylist,
+                onClick = {
+                    tactile?.tick()
+                    showDeleteConfirm = true
+                },
             )
         }
 
@@ -111,6 +195,7 @@ fun PlaylistDetailScreen(
                                 color = colors.inkPrimary,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.semantics { heading() },
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
@@ -126,12 +211,13 @@ fun PlaylistDetailScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(colors.inkPrimary)
                                 .clickable(enabled = tracks.isNotEmpty()) {
                                     tracks.firstOrNull()?.let { onPlayTrack(it, tracks, playlist.name) }
                                 }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -150,10 +236,11 @@ fun PlaylistDetailScreen(
 
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(colors.surface)
                                 .clickable(enabled = tracks.isNotEmpty(), onClick = onShufflePlay)
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -172,10 +259,11 @@ fun PlaylistDetailScreen(
 
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(colors.surface)
                                 .clickable(enabled = tracks.isNotEmpty(), onClick = onDownloadAll)
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -252,7 +340,7 @@ fun PlaylistDetailScreen(
                                     contentDescription = "move up",
                                     tint = colors.inkMuted,
                                     iconSize = 15.dp,
-                                    touchSize = 32.dp,
+                                    touchSize = 40.dp,
                                     onClick = { onMoveTrack(index, index - 1) },
                                 )
                             }
@@ -262,7 +350,7 @@ fun PlaylistDetailScreen(
                                     contentDescription = "move down",
                                     tint = colors.inkMuted,
                                     iconSize = 15.dp,
-                                    touchSize = 32.dp,
+                                    touchSize = 40.dp,
                                     onClick = { onMoveTrack(index, index + 1) },
                                 )
                             }
@@ -271,7 +359,7 @@ fun PlaylistDetailScreen(
                                 contentDescription = "remove from playlist",
                                 tint = colors.inkMuted,
                                 iconSize = 15.dp,
-                                touchSize = 32.dp,
+                                touchSize = 40.dp,
                                 onClick = { onRemoveTrack(track.id) },
                             )
                         }

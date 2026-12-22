@@ -24,14 +24,23 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
- * Lightweight anonymous YouTube Music InnerTube client (WEB_REMIX for search/home,
- * ANDROID_VR & IOS player contexts for direct audio stream extraction).
+ * Lightweight anonymous YouTube Music InnerTube client:
+ * - WEB_REMIX for fast song search & mood feeds
+ * - VISIONOS audio-only HLS VOD (itag 234/233) for primary playback & offline download
+ *   (returns HTTP 200 across 0%-100% of every song, immune to YouTube's 512KB PO-token 403 block)
+ * - Automatic cascade fallback to IOS / ANDROID_VR adaptive streams if HLS is absent
  */
 class InnerTubeClient(
     private val httpClient: OkHttpClient,
     private val json: Json = Json { ignoreUnknownKeys = true },
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    @Volatile
+    private var cachedVisitorData: String? = null
+
+    @Volatile
+    private var visitorFetchedAtMs: Long = 0L
 
     suspend fun searchSongs(query: String): List<Track> = withContext(Dispatchers.IO) {
         val body = buildJsonObject {
@@ -70,22 +79,132 @@ class InnerTubeClient(
     }
 
     suspend fun resolveAudioStream(videoId: String): ResolvedStream? = withContext(Dispatchers.IO) {
-        for (profile in PLAYER_CLIENTS) {
-            val stream = runCatching { requestPlayerStream(videoId, profile) }.getOrNull()
+        val visitorData = getVisitorData()
+
+        // 1. Primary: VISIONOS audio-only HLS VOD (100% seekable 0%..100%, zero 403 cutoff)
+        val hlsStream = runCatching { requestVisionOsHlsAudio(videoId, visitorData) }.getOrNull()
+        if (hlsStream != null) return@withContext hlsStream
+
+        // 2. Fallback: direct adaptive audio formats
+        for (profile in FALLBACK_PLAYER_CLIENTS) {
+            val stream = runCatching { requestPlayerStream(videoId, profile, visitorData) }.getOrNull()
             if (stream != null) return@withContext stream
         }
         null
     }
 
-    private fun requestPlayerStream(videoId: String, profile: ClientProfile): ResolvedStream? {
+    private fun getVisitorData(): String? {
+        val now = System.currentTimeMillis()
+        cachedVisitorData?.let { existing ->
+            if (now - visitorFetchedAtMs < 30L * 60L * 1000L) return existing
+        }
+        val body = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", "WEB_REMIX")
+                    put("clientVersion", WEB_REMIX_VERSION)
+                    put("hl", "en")
+                    put("gl", "US")
+                }
+            }
+        }.toString()
+
+        val root = postInnerTube(
+            url = "https://music.youtube.com/youtubei/v1/visitor_id?prettyPrint=false",
+            jsonBody = body,
+            origin = "https://music.youtube.com",
+            clientNameHeader = "67",
+            clientVersion = WEB_REMIX_VERSION,
+        )
+        val vd = root?.get("responseContext")?.jsonObject?.get("visitorData")?.jsonPrimitive?.contentOrNull
+        if (!vd.isNullOrBlank()) {
+            cachedVisitorData = vd
+            visitorFetchedAtMs = now
+        }
+        return vd ?: cachedVisitorData
+    }
+
+    private fun requestVisionOsHlsAudio(videoId: String, visitorData: String?): ResolvedStream? {
+        val body = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", "VISIONOS")
+                    put("clientVersion", VISIONOS_VERSION)
+                    put("deviceMake", "Apple")
+                    put("deviceModel", "RealityDevice14,1")
+                    put("osName", "visionOS")
+                    put("osVersion", "25.6.0.23O471")
+                    if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
+                    put("hl", "en")
+                    put("gl", "US")
+                }
+            }
+            put("videoId", videoId)
+            put("contentCheckOk", true)
+            put("racyCheckOk", true)
+        }.toString()
+
+        val root = postInnerTube(
+            url = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+            jsonBody = body,
+            origin = "https://www.youtube.com",
+            clientNameHeader = "101",
+            clientVersion = VISIONOS_VERSION,
+            userAgent = VISIONOS_UA,
+            visitorData = visitorData,
+        ) ?: return null
+
+        val status = root["playabilityStatus"]?.jsonObject?.get("status")?.jsonPrimitive?.contentOrNull
+        if (status != "OK") return null
+
+        val streamingData = root["streamingData"]?.jsonObject ?: return null
+        val expiresSec = streamingData["expiresInSeconds"]?.jsonPrimitive?.longOrNull ?: 18_000L
+        val masterHlsUrl = streamingData["hlsManifestUrl"]?.jsonPrimitive?.contentOrNull ?: return null
+
+        val masterReq = Request.Builder()
+            .url(masterHlsUrl)
+            .header("User-Agent", VISIONOS_UA)
+            .build()
+
+        val masterText = httpClient.newCall(masterReq).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            resp.body?.string() ?: return null
+        }
+
+        // Prefer highest-quality audio-only HLS playlist (itag 234 ~128kbps AAC over itag 233 ~48kbps)
+        val audioUris = HLS_AUDIO_URI_REGEX.findAll(masterText)
+            .map { it.groupValues[1] }
+            .toList()
+        val chosenAudioPlaylist = audioUris.firstOrNull { it.contains("/itag/234/") }
+            ?: audioUris.lastOrNull()
+            ?: return null
+
+        return ResolvedStream(
+            url = chosenAudioPlaylist,
+            mimeType = "application/x-mpegURL",
+            bitrateKbps = if (chosenAudioPlaylist.contains("/itag/234/")) 128 else 64,
+            source = "innertube:visionos-hls",
+            expiresAtMs = System.currentTimeMillis() + (expiresSec * 1000L) - 300_000L,
+            userAgent = VISIONOS_UA,
+            contentLength = -1L,
+        )
+    }
+
+    private fun requestPlayerStream(
+        videoId: String,
+        profile: ClientProfile,
+        visitorData: String?,
+    ): ResolvedStream? {
         val body = buildJsonObject {
             putJsonObject("context") {
                 putJsonObject("client") {
                     put("clientName", profile.name)
                     put("clientVersion", profile.version)
+                    if (profile.deviceMake != null) put("deviceMake", profile.deviceMake)
                     if (profile.osName != null) put("osName", profile.osName)
                     if (profile.osVersion != null) put("osVersion", profile.osVersion)
                     if (profile.deviceModel != null) put("deviceModel", profile.deviceModel)
+                    if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
                     put("hl", "en")
                     put("gl", "US")
                 }
@@ -102,6 +221,7 @@ class InnerTubeClient(
             clientNameHeader = profile.headerId,
             clientVersion = profile.version,
             userAgent = profile.userAgent,
+            visitorData = visitorData,
         ) ?: return null
 
         val status = root["playabilityStatus"]?.jsonObject?.get("status")?.jsonPrimitive?.contentOrNull
@@ -151,8 +271,9 @@ class InnerTubeClient(
         clientNameHeader: String,
         clientVersion: String,
         userAgent: String = DEFAULT_WEB_UA,
+        visitorData: String? = null,
     ): JsonObject? {
-        val request = Request.Builder()
+        val builder = Request.Builder()
             .url(url)
             .post(jsonBody.toRequestBody(jsonMediaType))
             .header("User-Agent", userAgent)
@@ -160,10 +281,12 @@ class InnerTubeClient(
             .header("Referer", "$origin/")
             .header("X-YouTube-Client-Name", clientNameHeader)
             .header("X-YouTube-Client-Version", clientVersion)
-            .build()
+        if (!visitorData.isNullOrBlank()) {
+            builder.header("X-Goog-Visitor-Id", visitorData)
+        }
 
         return runCatching {
-            httpClient.newCall(request).execute().use { resp ->
+            httpClient.newCall(builder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val raw = resp.body?.string() ?: return@use null
                 json.parseToJsonElement(raw).jsonObject
@@ -295,6 +418,7 @@ class InnerTubeClient(
         val version: String,
         val headerId: String,
         val userAgent: String,
+        val deviceMake: String? = null,
         val osName: String? = null,
         val osVersion: String? = null,
         val deviceModel: String? = null,
@@ -302,18 +426,24 @@ class InnerTubeClient(
 
     companion object {
         private const val WEB_REMIX_VERSION = "1.20260301.01.00"
+        private const val VISIONOS_VERSION = "1.02"
+        const val VISIONOS_UA =
+            "com.google.ios.youtube/1.02 (RealityDevice14,1; U; CPU visionOS 25_6_0 like Mac OS X;)"
         private const val SONGS_FILTER_PARAMS = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
         private const val DEFAULT_WEB_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
 
-        private val PLAYER_CLIENTS = listOf(
+        private val HLS_AUDIO_URI_REGEX = Regex("""#EXT-X-MEDIA:[^\r\n]*URI="([^"]+)"[^\r\n]*TYPE=AUDIO""")
+
+        private val FALLBACK_PLAYER_CLIENTS = listOf(
             ClientProfile(
                 name = "IOS",
-                version = "20.10.4",
+                version = "21.03.2",
                 headerId = "5",
-                userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-                osName = "iPhone",
-                osVersion = "18.3.2.22D82",
+                userAgent = "com.google.ios.youtube/21.03.2 (iPhone16,2; U; CPU iOS 18_7_2 like Mac OS X;)",
+                deviceMake = "Apple",
+                osName = "iOS",
+                osVersion = "18.7.2.22H124",
                 deviceModel = "iPhone16,2",
             ),
             ClientProfile(
@@ -321,17 +451,10 @@ class InnerTubeClient(
                 version = "1.65.10",
                 headerId = "28",
                 userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                deviceMake = "Oculus",
                 osName = "Android",
                 osVersion = "12L",
                 deviceModel = "Quest 3",
-            ),
-            ClientProfile(
-                name = "ANDROID_MUSIC",
-                version = "8.10.51",
-                headerId = "21",
-                userAgent = "com.google.android.apps.youtube.music/8.10.51 (Linux; U; Android 14) gzip",
-                osName = "Android",
-                osVersion = "14",
             ),
         )
 

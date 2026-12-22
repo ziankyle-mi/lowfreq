@@ -1,6 +1,16 @@
 package dev.ziankyle.lowfreq.ui.home
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -12,25 +22,43 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.ziankyle.lowfreq.ui.theme.LocalReducedMotion
+import dev.ziankyle.lowfreq.ui.theme.LowfreqMotion
+import dev.ziankyle.lowfreq.core.feedback.LocalTactile
 import dev.ziankyle.lowfreq.core.model.ThemePolarity
 import dev.ziankyle.lowfreq.core.model.Track
 import dev.ziankyle.lowfreq.core.model.formatDuration
@@ -46,6 +74,7 @@ import dev.ziankyle.lowfreq.ui.theme.lowfreqColors
 
 private val MOODS = listOf("all", "relax", "commute", "workout", "late")
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     uiState: LowfreqUiState,
@@ -56,17 +85,41 @@ fun HomeScreen(
     onPlayTrack: (Track, List<Track>, String) -> Unit,
     onTrackMore: (Track) -> Unit,
     contentBottomPadding: androidx.compose.ui.unit.Dp,
+    listState: LazyListState = rememberLazyListState(),
 ) {
     val colors = lowfreqColors
+    val tactile = LocalTactile.current
+    val reducedMotion = LocalReducedMotion.current
     val resumeTrack = uiState.recentTracks.firstOrNull() ?: uiState.quickPicks.firstOrNull()
     val offlineCount = uiState.downloadedTracks.count { it.isOfflineReady }
+    val isRefreshing = uiState.isLoadingHome && uiState.quickPicks.isNotEmpty()
+    val pullState = rememberPullToRefreshState()
 
-    LazyColumn(
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = {
+            tactile?.tick()
+            onRefresh()
+        },
+        state = pullState,
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = pullState,
+                isRefreshing = isRefreshing,
+                modifier = Modifier.align(Alignment.TopCenter),
+                containerColor = colors.surfaceElevated,
+                color = colors.inkPrimary,
+            )
+        },
         modifier = Modifier
             .fillMaxSize()
             .background(colors.ground),
-        contentPadding = PaddingValues(bottom = contentBottomPadding + 20.dp),
     ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = contentBottomPadding + 20.dp),
+        ) {
         item(key = "masthead") {
             Row(
                 modifier = Modifier
@@ -75,11 +128,18 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text = "lowfreq",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = colors.inkPrimary,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    LowfreqLogoMark(size = 26.dp)
+                    Text(
+                        text = "lowfreq",
+                        style = MaterialTheme.typography.displaySmall,
+                        color = colors.inkPrimary,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (offlineCount > 0) {
@@ -102,53 +162,90 @@ fun HomeScreen(
                         }
                     }
 
-                    TactileIconButton(
-                        icon = LowfreqIcons.SunMoon,
-                        contentDescription = if (uiState.polarity == ThemePolarity.VOID) {
-                            "switch to archival paper theme"
-                        } else {
-                            "switch to void dark theme"
+                    AnimatedContent(
+                        targetState = uiState.polarity,
+                        transitionSpec = {
+                            (fadeIn(tween(150, easing = LowfreqMotion.EaseOut)) +
+                                scaleIn(initialScale = 0.82f, animationSpec = tween(160, easing = LowfreqMotion.EaseOut))) togetherWith
+                                (fadeOut(tween(100)) + scaleOut(targetScale = 0.82f, animationSpec = tween(100)))
                         },
-                        tint = colors.inkSecondary,
-                        iconSize = 19.dp,
-                        onClick = onTogglePolarity,
-                    )
+                        label = "polarityIconMorph",
+                    ) { polarity ->
+                        val isVoid = polarity == ThemePolarity.VOID
+                        TactileIconButton(
+                            icon = if (isVoid) LowfreqIcons.Sun else LowfreqIcons.Moon,
+                            contentDescription = if (isVoid) {
+                                "switch to archival paper light theme"
+                            } else {
+                                "switch to void dark theme"
+                            },
+                            tint = colors.inkSecondary,
+                            iconSize = 19.dp,
+                            onClick = {
+                                tactile?.click()
+                                onTogglePolarity()
+                            },
+                        )
+                    }
                 }
             }
         }
 
         item(key = "moods") {
+            // Material 3 Filter Chips row (48dp touch height, crisp monochrome selection)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(22.dp),
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 MOODS.forEach { mood ->
-                    val selected = uiState.selectedMood == mood
-                    Column(
+                    val isSelected = uiState.selectedMood == mood
+                    val duration = if (reducedMotion) 0 else LowfreqMotion.MicroMs
+                    val chipBg by animateColorAsState(
+                        targetValue = if (isSelected) colors.inkPrimary else colors.surface,
+                        animationSpec = tween(duration, easing = LowfreqMotion.EaseOut),
+                        label = "moodChipBg",
+                    )
+                    val chipFg by animateColorAsState(
+                        targetValue = if (isSelected) colors.inkInverse else colors.inkSecondary,
+                        animationSpec = tween(duration, easing = LowfreqMotion.EaseOut),
+                        label = "moodChipFg",
+                    )
+                    val chipBorder by animateColorAsState(
+                        targetValue = if (isSelected) colors.inkPrimary else colors.hairline.copy(alpha = 0.7f),
+                        animationSpec = tween(duration, easing = LowfreqMotion.EaseOut),
+                        label = "moodChipBorder",
+                    )
+                    val chipShape = RoundedCornerShape(10.dp)
+
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onSelectMood(mood) }
-                            .padding(vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                            .heightIn(min = 48.dp)
+                            .semantics { selected = isSelected }
+                            .clickable {
+                                tactile?.tick()
+                                onSelectMood(mood)
+                            },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = mood,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = if (selected) colors.inkPrimary else colors.inkSecondary,
-                        )
-                        Spacer(Modifier.height(5.dp))
                         Box(
                             modifier = Modifier
-                                .width(18.dp)
-                                .height(2.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (selected) colors.inkPrimary else colors.ground,
-                                ),
-                        )
+                                .heightIn(min = 34.dp)
+                                .clip(chipShape)
+                                .background(chipBg)
+                                .border(0.75.dp, chipBorder, chipShape)
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = mood,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = chipFg,
+                            )
+                        }
                     }
                 }
             }
@@ -252,6 +349,7 @@ fun HomeScreen(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -388,6 +486,43 @@ private fun KeepListeningCard(
             color = colors.inkSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Compact Graduated Sub-Bass Disc emblem for the masthead — scales crisply in Void & Paper themes.
+ */
+@Composable
+private fun LowfreqLogoMark(
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val colors = lowfreqColors
+    Canvas(modifier = modifier.size(size)) {
+        val s = this.size.width / 56f
+        val bars = listOf(
+            Triple(11.84f, 6.55f, 32.32f to 1.30f),
+            Triple(6.29f, 12.48f, 43.42f to 1.65f),
+            Triple(3.07f, 19.05f, 49.86f to 2.25f),
+            Triple(2.00f, 26.42f, 52.00f to 3.05f),
+            Triple(3.55f, 34.40f, 48.90f to 3.85f),
+            Triple(8.78f, 42.75f, 38.44f to 4.55f),
+        )
+        bars.forEach { (x, y, wh) ->
+            val (w, h) = wh
+            val corner = (h * 0.18f) * s
+            drawRoundRect(
+                color = colors.inkPrimary,
+                topLeft = Offset(x * s, y * s),
+                size = Size(w * s, h * s),
+                cornerRadius = CornerRadius(corner, corner),
+            )
+        }
+        drawCircle(
+            color = colors.accent,
+            radius = 2.85f * s,
+            center = Offset(44.03f * s, 49.86f * s),
         )
     }
 }

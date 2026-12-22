@@ -30,6 +30,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -64,7 +66,9 @@ fun SearchScreen(
             text = "search",
             style = MaterialTheme.typography.displaySmall,
             color = colors.inkPrimary,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 14.dp),
+            modifier = Modifier
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 14.dp)
+                .semantics { heading() },
         )
 
         Row(
@@ -73,7 +77,7 @@ fun SearchScreen(
                 .padding(horizontal = 20.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(colors.surface)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -108,9 +112,11 @@ fun SearchScreen(
                     contentDescription = "clear search",
                     tint = colors.inkSecondary,
                     iconSize = 16.dp,
-                    touchSize = 28.dp,
+                    touchSize = 48.dp,
                     onClick = { onQueryChange("") },
                 )
+            } else {
+                Spacer(Modifier.height(48.dp))
             }
         }
 
@@ -181,7 +187,7 @@ fun SearchScreen(
                                     contentDescription = "remove search",
                                     tint = colors.inkMuted,
                                     iconSize = 15.dp,
-                                    touchSize = 36.dp,
+                                    touchSize = 48.dp,
                                     onClick = { onDeleteHistory(query) },
                                 )
                             }

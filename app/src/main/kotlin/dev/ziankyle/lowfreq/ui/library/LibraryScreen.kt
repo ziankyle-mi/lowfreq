@@ -1,6 +1,10 @@
 package dev.ziankyle.lowfreq.ui.library
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,12 +15,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -31,9 +35,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.ziankyle.lowfreq.core.feedback.LocalTactile
 import dev.ziankyle.lowfreq.core.model.Playlist
 import dev.ziankyle.lowfreq.core.model.Track
 import dev.ziankyle.lowfreq.core.model.formatStorageSize
@@ -42,6 +50,8 @@ import dev.ziankyle.lowfreq.ui.components.ArtworkImage
 import dev.ziankyle.lowfreq.ui.components.EmptyNotice
 import dev.ziankyle.lowfreq.ui.components.LowfreqIcons
 import dev.ziankyle.lowfreq.ui.components.TrackRow
+import dev.ziankyle.lowfreq.ui.theme.LocalReducedMotion
+import dev.ziankyle.lowfreq.ui.theme.LowfreqMotion
 import dev.ziankyle.lowfreq.ui.theme.MonoIndexStyle
 import dev.ziankyle.lowfreq.ui.theme.MonoMetaStyle
 import dev.ziankyle.lowfreq.ui.theme.lowfreqColors
@@ -59,6 +69,8 @@ fun LibraryScreen(
     contentBottomPadding: Dp,
 ) {
     val colors = lowfreqColors
+    val tactile = LocalTactile.current
+    val reducedMotion = LocalReducedMotion.current
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val readyCount = uiState.downloadedTracks.count { it.isOfflineReady }
 
@@ -70,7 +82,7 @@ fun LibraryScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp),
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -78,22 +90,25 @@ fun LibraryScreen(
                 text = "archive",
                 style = MaterialTheme.typography.displaySmall,
                 color = colors.inkPrimary,
+                modifier = Modifier.semantics { heading() },
             )
 
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(14.dp))
                     .background(colors.surface)
+                    .border(0.75.dp, colors.hairline.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
                     .clickable(onClick = onCreatePlaylist)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Icon(
                     imageVector = LowfreqIcons.Plus,
                     contentDescription = null,
                     tint = colors.inkPrimary,
-                    modifier = Modifier.size(14.dp),
+                    modifier = Modifier.size(15.dp),
                 )
                 Text(
                     text = "new",
@@ -103,39 +118,86 @@ fun LibraryScreen(
             }
         }
 
+        // Material 3 Expressive Connected Button Group:
+        // Outer corners pill-rounded (20dp), inner joins subtle (6dp), active segment morphs to full pill (18dp)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
+                .padding(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             ARCHIVE_TABS.forEachIndexed { idx, label ->
-                val selected = selectedTab == idx
-                Column(
+                val isSelected = selectedTab == idx
+                val duration = if (reducedMotion) 0 else LowfreqMotion.MicroMs
+                val startTarget = when {
+                    isSelected -> 18.dp
+                    idx == 0 -> 20.dp
+                    else -> 6.dp
+                }
+                val endTarget = when {
+                    isSelected -> 18.dp
+                    idx == ARCHIVE_TABS.lastIndex -> 20.dp
+                    else -> 6.dp
+                }
+                val startRadius by animateDpAsState(
+                    targetValue = startTarget,
+                    animationSpec = tween(duration, easing = LowfreqMotion.EaseOut),
+                    label = "connStart",
+                )
+                val endRadius by animateDpAsState(
+                    targetValue = endTarget,
+                    animationSpec = tween(duration, easing = LowfreqMotion.EaseOut),
+                    label = "connEnd",
+                )
+                val segBg by animateColorAsState(
+                    targetValue = if (isSelected) colors.inkPrimary else colors.surface,
+                    animationSpec = tween(duration, easing = LowfreqMotion.EaseOut),
+                    label = "connBg",
+                )
+                val segFg by animateColorAsState(
+                    targetValue = if (isSelected) colors.inkInverse else colors.inkSecondary,
+                    animationSpec = tween(duration, easing = LowfreqMotion.EaseOut),
+                    label = "connFg",
+                )
+                val segBorder by animateColorAsState(
+                    targetValue = if (isSelected) colors.inkPrimary else colors.hairline.copy(alpha = 0.6f),
+                    animationSpec = tween(duration, easing = LowfreqMotion.EaseOut),
+                    label = "connBorder",
+                )
+                val segShape = RoundedCornerShape(
+                    topStart = startRadius,
+                    bottomStart = startRadius,
+                    topEnd = endRadius,
+                    bottomEnd = endRadius,
+                )
+
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { selectedTab = idx }
-                        .padding(vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(segShape)
+                        .background(segBg)
+                        .border(width = 0.75.dp, color = segBorder, shape = segShape)
+                        .semantics { selected = isSelected }
+                        .clickable {
+                            if (selectedTab != idx) {
+                                tactile?.tick()
+                                selectedTab = idx
+                            }
+                        }
+                        .padding(vertical = 11.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = label,
                         style = MaterialTheme.typography.titleSmall,
-                        color = if (selected) colors.inkPrimary else colors.inkSecondary,
-                    )
-                    Spacer(Modifier.height(5.dp))
-                    Box(
-                        modifier = Modifier
-                            .width(20.dp)
-                            .height(2.dp)
-                            .clip(CircleShape)
-                            .background(if (selected) colors.inkPrimary else colors.ground),
+                        color = segFg,
                     )
                 }
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
 
         // Subtle storage strip
         Row(

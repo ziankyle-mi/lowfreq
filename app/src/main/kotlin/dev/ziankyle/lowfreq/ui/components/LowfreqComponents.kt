@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,12 +30,15 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import dev.ziankyle.lowfreq.core.feedback.LocalTactile
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,7 +50,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -100,7 +109,7 @@ fun TactileIconButton(
     modifier: Modifier = Modifier,
     tint: Color = lowfreqColors.inkPrimary,
     iconSize: Dp = 20.dp,
-    touchSize: Dp = 44.dp,
+    touchSize: Dp = 48.dp,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -120,7 +129,7 @@ fun TactileIconButton(
             .clip(CircleShape)
             .clickable(
                 interactionSource = interactionSource,
-                indication = null,
+                indication = ripple(bounded = false, radius = touchSize / 2),
                 role = Role.Button,
                 onClick = onClick,
             ),
@@ -147,11 +156,13 @@ fun CleanTrackScrubber(
     modifier: Modifier = Modifier,
 ) {
     val colors = lowfreqColors
+    val tactile = LocalTactile.current
     val safeDuration = durationMs.coerceAtLeast(1L)
     val externalFraction = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
 
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(externalFraction) }
+    var lastDetentBucket by remember { mutableIntStateOf(-1) }
     val displayFraction = if (isDragging) dragFraction else externalFraction
 
     val trackHeight by animateDpAsState(
@@ -168,10 +179,11 @@ fun CleanTrackScrubber(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(34.dp)
+            .height(48.dp)
             .pointerInput(safeDuration) {
                 detectTapGestures { offset ->
                     val fraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    tactile?.tick()
                     onSeek((fraction * safeDuration).toLong())
                 }
             }
@@ -180,13 +192,21 @@ fun CleanTrackScrubber(
                     onDragStart = { offset ->
                         isDragging = true
                         dragFraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        lastDetentBucket = (dragFraction * 20f).toInt()
+                        tactile?.tick()
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
                         dragFraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        val bucket = (dragFraction * 20f).toInt()
+                        if (bucket != lastDetentBucket) {
+                            lastDetentBucket = bucket
+                            tactile?.tick()
+                        }
                     },
                     onDragEnd = {
                         isDragging = false
+                        tactile?.click()
                         onSeek((dragFraction * safeDuration).toLong())
                     },
                     onDragCancel = {
@@ -257,7 +277,7 @@ fun TrackRow(
             }
             .clickable(
                 interactionSource = interactionSource,
-                indication = null,
+                indication = ripple(),
                 onClick = onClick,
             ),
     ) {
@@ -358,7 +378,7 @@ fun TrackRow(
                 contentDescription = "track options",
                 tint = colors.inkSecondary,
                 iconSize = 18.dp,
-                touchSize = 36.dp,
+                touchSize = 48.dp,
                 onClick = onMoreClick,
             )
         }
@@ -391,6 +411,7 @@ fun SectionHeader(
             text = title,
             style = MaterialTheme.typography.headlineSmall,
             color = colors.inkPrimary,
+            modifier = Modifier.semantics { heading() },
         )
         if (!trailing.isNullOrBlank()) {
             Text(
@@ -398,6 +419,76 @@ fun SectionHeader(
                 style = MonoMetaStyle,
                 color = colors.inkMuted,
             )
+        }
+    }
+}
+
+/**
+ * Material 3 Android Snackbar with polite TalkBack live-region announcement and
+ * optional 48dp undo action for reversible operations (forgiveness).
+ */
+@Composable
+fun AndroidSnackbar(
+    message: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val colors = lowfreqColors
+    val tactile = LocalTactile.current
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(shape)
+            .background(colors.surfaceElevated.copy(alpha = 0.98f))
+            .border(0.75.dp, colors.hairline, shape)
+            .semantics { liveRegion = LiveRegionMode.Polite }
+            .padding(start = 16.dp, end = if (actionLabel != null) 6.dp else 16.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(colors.accent),
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.inkPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        if (actionLabel != null && onAction != null) {
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(role = Role.Button) {
+                        tactile?.confirm()
+                        onAction()
+                    }
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.accent,
+                )
+            }
         }
     }
 }

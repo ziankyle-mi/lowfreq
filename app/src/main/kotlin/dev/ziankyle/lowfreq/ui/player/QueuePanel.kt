@@ -96,7 +96,7 @@ fun QueuePanel(
                             contentDescription = "remove from queue",
                             tint = colors.inkMuted,
                             iconSize = 15.dp,
-                            touchSize = 34.dp,
+                            touchSize = 48.dp,
                             onClick = { onRemove(idx) },
                         )
                     }

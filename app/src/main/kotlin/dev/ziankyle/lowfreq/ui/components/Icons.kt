@@ -386,19 +386,51 @@ object LowfreqIcons {
         }
     }
 
-    val SunMoon: ImageVector by lazy {
-        strokeIcon("SunMoon") {
+    val Sun: ImageVector by lazy {
+        strokeIcon("Sun") {
             path(
                 stroke = strokeColor,
                 strokeLineWidth = 1.6f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
             ) {
-                moveTo(12f, 4f)
-                arcToRelative(8f, 8f, 0f, true, false, 0f, 16f)
-                arcToRelative(8f, 8f, 0f, true, false, 0f, -16f)
-                moveTo(12f, 4f)
-                verticalLineTo(20f)
+                // Clean central disc
+                moveTo(12f, 8.2f)
+                arcToRelative(3.8f, 3.8f, 0f, true, false, 0f, 7.6f)
+                arcToRelative(3.8f, 3.8f, 0f, true, false, 0f, -7.6f)
+                // 8 crisp architectural rays
+                moveTo(12f, 3.2f)
+                verticalLineTo(5.1f)
+                moveTo(12f, 18.9f)
+                verticalLineTo(20.8f)
+                moveTo(3.2f, 12f)
+                horizontalLineTo(5.1f)
+                moveTo(18.9f, 12f)
+                horizontalLineTo(20.8f)
+                moveTo(5.8f, 5.8f)
+                lineTo(7.15f, 7.15f)
+                moveTo(16.85f, 16.85f)
+                lineTo(18.2f, 18.2f)
+                moveTo(18.2f, 5.8f)
+                lineTo(16.85f, 7.15f)
+                moveTo(7.15f, 16.85f)
+                lineTo(5.8f, 18.2f)
+            }
+        }
+    }
+
+    val Moon: ImageVector by lazy {
+        strokeIcon("Moon") {
+            path(
+                stroke = strokeColor,
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(19.6f, 14.3f)
+                arcToRelative(7.6f, 7.6f, 0f, true, true, -9.9f, -9.9f)
+                arcToRelative(6.1f, 6.1f, 0f, false, false, 9.9f, 9.9f)
+                close()
             }
         }
     }

@@ -2,6 +2,7 @@ package dev.ziankyle.lowfreq.ui.player
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -9,6 +10,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
@@ -33,10 +35,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.ziankyle.lowfreq.core.feedback.LocalTactile
 import dev.ziankyle.lowfreq.core.model.PlaybackUiState
 import dev.ziankyle.lowfreq.ui.components.ArtworkImage
 import dev.ziankyle.lowfreq.ui.components.LowfreqIcons
 import dev.ziankyle.lowfreq.ui.components.TactileIconButton
+import dev.ziankyle.lowfreq.ui.theme.LocalReducedMotion
 import dev.ziankyle.lowfreq.ui.theme.LowfreqMotion
 import dev.ziankyle.lowfreq.ui.theme.lowfreqColors
 import kotlinx.coroutines.launch
@@ -56,6 +60,8 @@ fun MiniPlayerBar(
 ) {
     val track = playback.currentTrack ?: return
     val colors = lowfreqColors
+    val tactile = LocalTactile.current
+    val reducedMotion = LocalReducedMotion.current
     val scope = rememberCoroutineScope()
     val dragOffset = remember { Animatable(0f) }
 
@@ -65,13 +71,20 @@ fun MiniPlayerBar(
         0f
     }
 
+    val miniShape = RoundedCornerShape(16.dp)
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
             .graphicsLayer { translationX = dragOffset.value * 0.38f }
-            .clip(RoundedCornerShape(16.dp))
-            .background(colors.surfaceElevated)
+            .clip(miniShape)
+            .background(colors.surfaceElevated.copy(alpha = 0.95f))
+            .border(
+                width = 0.75.dp,
+                color = colors.hairline.copy(alpha = 0.85f),
+                shape = miniShape,
+            )
             .pointerInput(track.id) {
                 detectHorizontalDragGestures(
                     onHorizontalDrag = { change, dragAmount ->
@@ -84,14 +97,16 @@ fun MiniPlayerBar(
                     onDragEnd = {
                         val delta = dragOffset.value
                         if (delta <= -72f) {
+                            tactile?.click()
                             onSkipNext()
                         } else if (delta >= 72f) {
+                            tactile?.click()
                             onSkipPrevious()
                         }
                         scope.launch {
                             dragOffset.animateTo(
                                 targetValue = 0f,
-                                animationSpec = tween(LowfreqMotion.SettleMs, easing = LowfreqMotion.EaseOut),
+                                animationSpec = if (reducedMotion) snap() else LowfreqMotion.StandardSpring,
                             )
                         }
                     },
@@ -99,7 +114,7 @@ fun MiniPlayerBar(
                         scope.launch {
                             dragOffset.animateTo(
                                 targetValue = 0f,
-                                animationSpec = tween(LowfreqMotion.SettleMs, easing = LowfreqMotion.EaseOut),
+                                animationSpec = if (reducedMotion) snap() else LowfreqMotion.StandardSpring,
                             )
                         }
                     },
@@ -178,7 +193,7 @@ fun MiniPlayerBar(
                     icon = if (playing) LowfreqIcons.Pause else LowfreqIcons.Play,
                     contentDescription = if (playing) "pause" else "play",
                     iconSize = 20.dp,
-                    touchSize = 40.dp,
+                    touchSize = 48.dp,
                     onClick = onTogglePlayPause,
                 )
             }
@@ -188,7 +203,7 @@ fun MiniPlayerBar(
                 contentDescription = "next track",
                 tint = colors.inkSecondary,
                 iconSize = 18.dp,
-                touchSize = 38.dp,
+                touchSize = 48.dp,
                 onClick = onSkipNext,
             )
         }

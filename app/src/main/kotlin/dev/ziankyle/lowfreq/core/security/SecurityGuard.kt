@@ -71,6 +71,7 @@ object SecurityGuard {
     fun safeOfflineFile(downloadsDir: File, videoId: String, extension: String): File {
         require(isValidVideoId(videoId)) { "Invalid track identifier" }
         val safeExt = when (extension.lowercase()) {
+            "aac" -> "aac"
             "webm" -> "webm"
             "m4a" -> "m4a"
             else -> throw IllegalArgumentException("Unsupported audio extension: $extension")
@@ -95,6 +96,8 @@ object SecurityGuard {
      * - WebM/Matroska (Opus): 1A 45 DF A3
      * - MP4/M4A (ISO BMFF): 'f','t','y','p' at bytes 4..7
      * - Ogg (Opus/Vorbis): 'O','g','g','S'
+     * - HLS AAC segments: ID3 tag ('I','D','3') or ADTS syncword (FF F1 / FF F9)
+     * - MPEG-TS sync byte: 0x47
      */
     fun hasValidAudioMagicBytes(header: ByteArray, length: Int = header.size): Boolean {
         if (length < 8) return false
@@ -110,7 +113,13 @@ object SecurityGuard {
             header[1] == 'g'.code.toByte() &&
             header[2] == 'g'.code.toByte() &&
             header[3] == 'S'.code.toByte()
-        return isEbml || isIsoBmff || isOgg
+        val isId3 = header[0] == 'I'.code.toByte() &&
+            header[1] == 'D'.code.toByte() &&
+            header[2] == '3'.code.toByte()
+        val isAdts = header[0] == 0xFF.toByte() &&
+            ((header[1].toInt() and 0xF6) == 0xF0)
+        val isMpegTs = header[0] == 0x47.toByte()
+        return isEbml || isIsoBmff || isOgg || isId3 || isAdts || isMpegTs
     }
 
     fun sanitizeText(raw: String, maxLength: Int): String =

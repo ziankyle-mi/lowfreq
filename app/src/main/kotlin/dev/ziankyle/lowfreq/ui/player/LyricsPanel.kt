@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.ziankyle.lowfreq.core.data.lyrics.LrcParser
+import dev.ziankyle.lowfreq.core.feedback.LocalTactile
 import dev.ziankyle.lowfreq.core.model.LyricsData
 import dev.ziankyle.lowfreq.ui.components.EmptyNotice
 import dev.ziankyle.lowfreq.ui.theme.LowfreqMotion
@@ -58,6 +59,7 @@ fun LyricsPanel(
     onSeek: (Long) -> Unit,
 ) {
     val colors = lowfreqColors
+    val tactile = LocalTactile.current
     val listState = rememberLazyListState()
 
     when {
@@ -131,7 +133,10 @@ fun LyricsPanel(
                                     scaleY = scale
                                 }
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { onSeek(line.timeMs) }
+                                .clickable {
+                                    tactile?.tick()
+                                    onSeek(line.timeMs)
+                                }
                                 .padding(vertical = 4.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {

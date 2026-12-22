@@ -5,8 +5,10 @@ import android.content.Context
 import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import java.io.File
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import dev.ziankyle.lowfreq.core.data.db.LowfreqDatabase
@@ -40,6 +42,7 @@ class PlayerController(
     private var controller: MediaController? = null
     private var positionJob: Job? = null
     private var prefetchJob: Job? = null
+    private var lastAutoRetriedId: String? = null
     private val queueTracks = mutableListOf<Track>()
 
     private val playerListener = object : Player.Listener {
@@ -78,11 +81,23 @@ class PlayerController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val c = controller
+            val activeId = c?.currentMediaItem?.mediaId
+            if (activeId != null && activeId != lastAutoRetriedId) {
+                lastAutoRetriedId = activeId
+                val resumePos = c.currentPosition.coerceAtLeast(0L)
+                streamResolver.invalidate(activeId)
+                _state.update { it.copy(isBuffering = true, errorMessage = null) }
+                c.prepare()
+                if (resumePos > 0L) c.seekTo(resumePos)
+                c.play()
+                return
+            }
             _state.update {
                 it.copy(
                     isPlaying = false,
                     isBuffering = false,
-                    errorMessage = "couldn't stream track — check connection or try again",
+                    errorMessage = "connection drop — tap play or seek to retry",
                 )
             }
         }
@@ -156,9 +171,18 @@ class PlayerController(
         }
     }
 
+    /**
+     * Direct play/pause handoff — sample-accurate click-free ramping is handled in-process
+     * by ClickFreeRampAudioProcessor inside PlaybackService (no choppy Binder IPC volume loops).
+     */
     fun togglePlayPause() {
         val c = controller ?: return
-        if (c.isPlaying) c.pause() else c.play()
+        if (c.isPlaying) {
+            c.pause()
+        } else {
+            if (c.volume < 1f) c.volume = 1f
+            c.play()
+        }
     }
 
     fun skipNext() {
@@ -179,8 +203,17 @@ class PlayerController(
 
     fun seekTo(positionMs: Long) {
         val c = controller ?: return
-        c.seekTo(positionMs.coerceAtLeast(0L))
-        _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+        val target = positionMs.coerceAtLeast(0L)
+        if (c.playbackState == Player.STATE_IDLE && c.mediaItemCount > 0) {
+            c.currentMediaItem?.mediaId?.let { streamResolver.invalidate(it) }
+            lastAutoRetriedId = null
+            c.prepare()
+            c.seekTo(target)
+            c.play()
+        } else {
+            c.seekTo(target)
+        }
+        _state.update { it.copy(positionMs = target, errorMessage = null) }
     }
 
     fun toggleShuffle() {
@@ -328,10 +361,19 @@ class PlayerController(
             .setArtworkUri(thumbnailUrl.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
             .build()
 
-        return MediaItem.Builder()
+        val localFile = localPath?.takeIf { isOfflineReady }?.let { File(it) }
+        val builder = MediaItem.Builder()
             .setMediaId(id)
-            .setUri(PlaybackService.trackUri(id))
             .setMediaMetadata(metadata)
-            .build()
+
+        if (localFile != null && localFile.exists() && localFile.length() > 0L) {
+            builder.setUri(Uri.fromFile(localFile))
+        } else {
+            builder
+                .setUri(PlaybackService.trackUri(id))
+                .setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+
+        return builder.build()
     }
 }

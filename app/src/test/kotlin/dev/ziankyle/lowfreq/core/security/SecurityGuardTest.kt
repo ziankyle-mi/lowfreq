@@ -59,11 +59,15 @@ class SecurityGuardTest {
         val webmHeader = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(), 0x01, 0x00, 0x00, 0x00)
         val mp4Header = byteArrayOf(0x00, 0x00, 0x00, 0x18, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte())
         val oggHeader = "OggS\u0000\u0002\u0000\u0000".toByteArray()
+        val id3AacHeader = byteArrayOf(0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00)
+        val adtsHeader = byteArrayOf(0xFF.toByte(), 0xF1.toByte(), 0x50, 0x80.toByte(), 0x02, 0x1F, 0xFC.toByte(), 0x00)
         val htmlSpoof = "<!DOCTYPE html><html>403</html>".toByteArray()
 
         assertTrue(SecurityGuard.hasValidAudioMagicBytes(webmHeader))
         assertTrue(SecurityGuard.hasValidAudioMagicBytes(mp4Header))
         assertTrue(SecurityGuard.hasValidAudioMagicBytes(oggHeader))
+        assertTrue(SecurityGuard.hasValidAudioMagicBytes(id3AacHeader))
+        assertTrue(SecurityGuard.hasValidAudioMagicBytes(adtsHeader))
         assertFalse(SecurityGuard.hasValidAudioMagicBytes(htmlSpoof))
         assertFalse(SecurityGuard.hasValidAudioMagicBytes(byteArrayOf(1, 2, 3)))
     }

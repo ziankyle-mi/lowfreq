@@ -25,6 +25,13 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 @Immutable
+data class AppSnackbarState(
+    val message: String,
+    val actionLabel: String? = null,
+    val id: Long = 0L,
+)
+
+@Immutable
 data class LowfreqUiState(
     val polarity: ThemePolarity = ThemePolarity.VOID,
     val selectedMood: String = "all",
@@ -48,6 +55,7 @@ data class LowfreqUiState(
     val actionSheetTrack: Track? = null,
     val showCreatePlaylistDialog: Boolean = false,
     val trackPendingPlaylistAdd: Track? = null,
+    val snackbar: AppSnackbarState? = null,
 )
 
 class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
@@ -61,6 +69,10 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
     private val searchSeq = AtomicLong(0L)
     private var homeJob: Job? = null
     private var lyricsJob: Job? = null
+    private var noticeJob: Job? = null
+    private val snackbarSeq = AtomicLong(0L)
+    @Volatile
+    private var pendingUndoAction: (() -> Unit)? = null
     private val moodFeedCache = ConcurrentHashMap<String, List<Track>>()
 
     init {
@@ -257,6 +269,11 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
 
     fun deleteSearchHistoryItem(query: String) {
         launchIO { app.database.deleteSearchQuery(query) }
+        showSnackbar(
+            message = "removed \"$query\"",
+            actionLabel = "undo",
+            onAction = { launchIO { app.database.addSearchQuery(query) } },
+        )
     }
 
     fun playTrack(track: Track, queue: List<Track>, sourceLabel: String) {
@@ -265,6 +282,7 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
 
     fun playNext(track: Track) {
         app.playerController.playNext(track)
+        showSnackbar("playing next")
     }
 
     fun togglePlayPause() = app.playerController.togglePlayPause()
@@ -274,23 +292,48 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
     fun toggleShuffle() = app.playerController.toggleShuffle()
     fun cycleRepeatMode() = app.playerController.cycleRepeatMode()
     fun jumpToQueueIndex(index: Int) = app.playerController.jumpToQueueIndex(index)
-    fun removeFromQueue(index: Int) = app.playerController.removeFromQueue(index)
+    fun removeFromQueue(index: Int) {
+        val removed = playback.value.queue.getOrNull(index)
+        app.playerController.removeFromQueue(index)
+        if (removed != null) {
+            showSnackbar(
+                message = "removed from queue",
+                actionLabel = "undo",
+                onAction = { app.playerController.playNext(removed) },
+            )
+        }
+    }
     fun clearPlaybackError() = app.playerController.clearError()
 
     fun toggleLike(track: Track) {
-        launchIO { app.database.toggleLike(track) }
+        launchIO {
+            val liked = app.database.toggleLike(track)
+            if (liked) {
+                showSnackbar("saved to liked")
+            } else {
+                showSnackbar(
+                    message = "removed from liked",
+                    actionLabel = "undo",
+                    onAction = { launchIO { app.database.toggleLike(track) } },
+                )
+            }
+        }
     }
 
     fun downloadTrack(track: Track) {
         app.downloadManager.enqueue(track)
+        showSnackbar("downloading offline")
     }
 
     fun downloadAll(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
         app.downloadManager.enqueueAll(tracks)
+        showSnackbar("downloading ${tracks.size} tracks")
     }
 
     fun deleteDownload(trackId: String) {
         app.downloadManager.deleteDownload(trackId)
+        showSnackbar("removed offline file")
     }
 
     fun openPlaylist(playlistId: Long?) {
@@ -313,6 +356,7 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
             }
         }
         _ui.update { it.copy(showCreatePlaylistDialog = false, trackPendingPlaylistAdd = null) }
+        showSnackbar("created $trimmed")
     }
 
     fun renamePlaylist(playlistId: Long, newName: String) {
@@ -326,15 +370,56 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
         if (_ui.value.openPlaylistId == playlistId) {
             _ui.update { it.copy(openPlaylistId = null, openPlaylistTracks = emptyList()) }
         }
+        showSnackbar("playlist deleted")
     }
 
     fun addTrackToPlaylist(playlistId: Long, track: Track) {
+        val targetName = _ui.value.playlists.firstOrNull { it.id == playlistId }?.name ?: "playlist"
         launchIO { app.database.addTrackToPlaylist(playlistId, track) }
         _ui.update { it.copy(trackPendingPlaylistAdd = null) }
+        showSnackbar("added to $targetName")
+    }
+
+    fun performSnackbarAction() {
+        val action = pendingUndoAction
+        dismissSnackbar()
+        action?.invoke()
+    }
+
+    fun dismissSnackbar() {
+        noticeJob?.cancel()
+        pendingUndoAction = null
+        _ui.update { it.copy(snackbar = null) }
+    }
+
+    private fun showSnackbar(
+        message: String,
+        actionLabel: String? = null,
+        onAction: (() -> Unit)? = null,
+    ) {
+        noticeJob?.cancel()
+        pendingUndoAction = onAction
+        val seq = snackbarSeq.incrementAndGet()
+        _ui.update { it.copy(snackbar = AppSnackbarState(message = message, actionLabel = actionLabel, id = seq)) }
+        noticeJob = viewModelScope.launch {
+            delay(if (actionLabel != null) 4_000L else 2_400L)
+            if (_ui.value.snackbar?.id == seq) {
+                pendingUndoAction = null
+                _ui.update { it.copy(snackbar = null) }
+            }
+        }
     }
 
     fun removeTrackFromPlaylist(playlistId: Long, trackId: String) {
+        val removed = _ui.value.openPlaylistTracks.firstOrNull { it.id == trackId }
         launchIO { app.database.removeTrackFromPlaylist(playlistId, trackId) }
+        if (removed != null) {
+            showSnackbar(
+                message = "removed from playlist",
+                actionLabel = "undo",
+                onAction = { launchIO { app.database.addTrackToPlaylist(playlistId, removed) } },
+            )
+        }
     }
 
     fun moveTrackInPlaylist(playlistId: Long, fromIndex: Int, toIndex: Int) {
