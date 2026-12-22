@@ -10,6 +10,7 @@ import androidx.media3.datasource.FileDataSource
 import dev.ziankyle.lowfreq.core.data.db.LowfreqDatabase
 import dev.ziankyle.lowfreq.core.data.stream.StreamResolver
 import dev.ziankyle.lowfreq.core.model.ResolvedStream
+import dev.ziankyle.lowfreq.core.security.SecurityGuard
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -53,23 +54,34 @@ class YouTubeChunkedDataSource(
     private var activeInputStream: InputStream? = null
     private var opened: Boolean = false
 
+    private var activeVideoId: String? = null
+    private var retriedAfter403: Boolean = false
+
     override fun open(dataSpec: DataSpec): Long {
         transferInitializing(dataSpec)
         activeUri = dataSpec.uri
+        retriedAfter403 = false
 
         val resolved: ResolvedStream = if (
             dataSpec.uri.scheme == PlaybackService.SCHEME_LOWFREQ &&
             dataSpec.uri.host == PlaybackService.HOST_TRACK
         ) {
             val videoId = dataSpec.uri.lastPathSegment
-                ?: throw IOException("Missing videoId in ${dataSpec.uri}")
+                ?.takeIf { SecurityGuard.isValidVideoId(it) }
+                ?: throw IOException("Invalid track id in ${dataSpec.uri}")
+            activeVideoId = videoId
             val localPath = database.getTrack(videoId)?.localPath
             runBlocking {
                 streamResolver.resolveStream(videoId = videoId, localPath = localPath)
             } ?: throw IOException("Could not resolve audio stream for $videoId")
         } else {
+            val directUrl = dataSpec.uri.toString()
+            if (dataSpec.uri.scheme != "file" && !SecurityGuard.isAllowedRemoteUrl(directUrl)) {
+                throw IOException("Blocked untrusted playback URL")
+            }
+            activeVideoId = null
             ResolvedStream(
-                url = dataSpec.uri.toString(),
+                url = directUrl,
                 mimeType = "audio/webm",
                 bitrateKbps = 128,
                 source = "direct",
@@ -90,12 +102,16 @@ class YouTubeChunkedDataSource(
             return len
         }
 
+        if (!SecurityGuard.isAllowedRemoteUrl(resolved.url)) {
+            throw IOException("Blocked untrusted stream host")
+        }
+
         currentPos = dataSpec.position
         bytesRemainingInSpec = dataSpec.length
         totalRemoteLength = resolved.contentLength
 
-        // Open first bounded Range chunk so ExoPlayer gets exact length & 206 immediately
-        val ok = openNextChunk()
+        // Open first bounded Range chunk; auto-refresh once on expired 403 URL
+        var ok = tryOpenChunkWithRefresh()
         if (!ok) {
             throw IOException("Empty stream or out-of-range at position $currentPos")
         }
@@ -107,6 +123,25 @@ class YouTubeChunkedDataSource(
             dataSpec.length != C.LENGTH_UNSET.toLong() -> dataSpec.length
             totalRemoteLength > 0L -> (totalRemoteLength - dataSpec.position).coerceAtLeast(0L)
             else -> C.LENGTH_UNSET.toLong()
+        }
+    }
+
+    private fun tryOpenChunkWithRefresh(): Boolean {
+        return try {
+            openNextChunk()
+        } catch (e: IOException) {
+            val vid = activeVideoId
+            if (!retriedAfter403 && vid != null && e.message?.contains("HTTP 403") == true) {
+                retriedAfter403 = true
+                streamResolver.invalidate(vid)
+                val refreshed = runBlocking { streamResolver.resolveStream(vid, localPath = null) }
+                    ?: throw e
+                resolvedStream = refreshed
+                totalRemoteLength = refreshed.contentLength
+                openNextChunk()
+            } else {
+                throw e
+            }
         }
     }
 

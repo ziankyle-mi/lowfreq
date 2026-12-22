@@ -13,7 +13,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -170,38 +177,44 @@ private fun LowfreqRoot(
                     contentBottomPadding = bottomClearance,
                 )
             } else {
-                when (activeTab) {
-                    0 -> HomeScreen(
-                        uiState = uiState,
-                        activeTrackId = playback.currentTrack?.id,
-                        onSelectMood = viewModel::selectMood,
-                        onRefresh = viewModel::refreshHome,
-                        onTogglePolarity = viewModel::togglePolarity,
-                        onPlayTrack = viewModel::playTrack,
-                        onTrackMore = viewModel::openTrackActions,
-                        contentBottomPadding = bottomClearance,
-                    )
+                Crossfade(
+                    targetState = activeTab,
+                    animationSpec = tween(180, easing = LowfreqMotion.EaseOut),
+                    label = "rootTabs",
+                ) { tab ->
+                    when (tab) {
+                        0 -> HomeScreen(
+                            uiState = uiState,
+                            activeTrackId = playback.currentTrack?.id,
+                            onSelectMood = viewModel::selectMood,
+                            onRefresh = viewModel::refreshHome,
+                            onTogglePolarity = viewModel::togglePolarity,
+                            onPlayTrack = viewModel::playTrack,
+                            onTrackMore = viewModel::openTrackActions,
+                            contentBottomPadding = bottomClearance,
+                        )
 
-                    1 -> SearchScreen(
-                        uiState = uiState,
-                        activeTrackId = playback.currentTrack?.id,
-                        onQueryChange = viewModel::onSearchQueryChange,
-                        onSubmitSearch = viewModel::submitSearch,
-                        onDeleteHistory = viewModel::deleteSearchHistoryItem,
-                        onPlayTrack = viewModel::playTrack,
-                        onTrackMore = viewModel::openTrackActions,
-                        contentBottomPadding = bottomClearance,
-                    )
+                        1 -> SearchScreen(
+                            uiState = uiState,
+                            activeTrackId = playback.currentTrack?.id,
+                            onQueryChange = viewModel::onSearchQueryChange,
+                            onSubmitSearch = viewModel::submitSearch,
+                            onDeleteHistory = viewModel::deleteSearchHistoryItem,
+                            onPlayTrack = viewModel::playTrack,
+                            onTrackMore = viewModel::openTrackActions,
+                            contentBottomPadding = bottomClearance,
+                        )
 
-                    2 -> LibraryScreen(
-                        uiState = uiState,
-                        activeTrackId = playback.currentTrack?.id,
-                        onCreatePlaylist = viewModel::openCreatePlaylistDialog,
-                        onOpenPlaylist = viewModel::openPlaylist,
-                        onPlayTrack = viewModel::playTrack,
-                        onTrackMore = viewModel::openTrackActions,
-                        contentBottomPadding = bottomClearance,
-                    )
+                        2 -> LibraryScreen(
+                            uiState = uiState,
+                            activeTrackId = playback.currentTrack?.id,
+                            onCreatePlaylist = viewModel::openCreatePlaylistDialog,
+                            onOpenPlaylist = viewModel::openPlaylist,
+                            onPlayTrack = viewModel::playTrack,
+                            onTrackMore = viewModel::openTrackActions,
+                            contentBottomPadding = bottomClearance,
+                        )
+                    }
                 }
             }
         }
@@ -214,12 +227,18 @@ private fun LowfreqRoot(
                 .background(colors.ground.copy(alpha = 0.96f))
                 .navigationBarsPadding(),
         ) {
-            if (playback.currentTrack != null) {
+            AnimatedVisibility(
+                visible = playback.currentTrack != null,
+                enter = fadeIn(tween(200, easing = LowfreqMotion.EaseOut)) +
+                    expandVertically(tween(220, easing = LowfreqMotion.EaseOut)),
+                exit = fadeOut(tween(150)) + shrinkVertically(tween(180)),
+            ) {
                 MiniPlayerBar(
                     playback = playback,
                     onExpand = { playerExpanded = true },
                     onTogglePlayPause = viewModel::togglePlayPause,
                     onSkipNext = viewModel::skipNext,
+                    onSkipPrevious = viewModel::skipPrevious,
                     modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
                 )
             }
@@ -352,6 +371,17 @@ private fun BottomNavItem(
 ) {
     val colors = lowfreqColors
     val interactionSource = remember { MutableInteractionSource() }
+    val tint by animateColorAsState(
+        targetValue = if (selected) colors.inkPrimary else colors.inkMuted,
+        animationSpec = tween(LowfreqMotion.MicroMs, easing = LowfreqMotion.EaseOut),
+        label = "navTint",
+    )
+    val indicatorAlpha by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = tween(LowfreqMotion.MicroMs, easing = LowfreqMotion.EaseOut),
+        label = "navIndicator",
+    )
+
     Column(
         modifier = modifier
             .clickable(
@@ -366,14 +396,14 @@ private fun BottomNavItem(
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = if (selected) colors.inkPrimary else colors.inkMuted,
+            tint = tint,
             modifier = Modifier.size(20.dp),
         )
         Spacer(Modifier.height(3.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = if (selected) colors.inkPrimary else colors.inkMuted,
+            color = tint,
         )
         Spacer(Modifier.height(3.dp))
         Box(
@@ -381,7 +411,7 @@ private fun BottomNavItem(
                 .width(14.dp)
                 .height(2.dp)
                 .clip(CircleShape)
-                .background(if (selected) colors.inkPrimary else colors.ground),
+                .background(colors.inkPrimary.copy(alpha = indicatorAlpha)),
         )
     }
 }

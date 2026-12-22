@@ -10,6 +10,7 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import dev.ziankyle.lowfreq.core.data.db.LowfreqDatabase
+import dev.ziankyle.lowfreq.core.data.stream.StreamResolver
 import dev.ziankyle.lowfreq.core.model.PlaybackUiState
 import dev.ziankyle.lowfreq.core.model.RepeatMode
 import dev.ziankyle.lowfreq.core.model.Track
@@ -29,6 +30,7 @@ import kotlinx.coroutines.launch
 class PlayerController(
     private val context: Context,
     private val database: LowfreqDatabase,
+    private val streamResolver: StreamResolver,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -37,12 +39,18 @@ class PlayerController(
 
     private var controller: MediaController? = null
     private var positionJob: Job? = null
+    private var prefetchJob: Job? = null
     private val queueTracks = mutableListOf<Track>()
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             syncStateFromPlayer()
-            if (isPlaying) startPositionTicker() else stopPositionTicker()
+            if (isPlaying) {
+                startPositionTicker()
+                prefetchNextTrack()
+            } else {
+                stopPositionTicker()
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -51,6 +59,7 @@ class PlayerController(
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             syncStateFromPlayer()
+            prefetchNextTrack()
             val trackId = mediaItem?.mediaId ?: return
             val track = queueTracks.firstOrNull { it.id == trackId }
                 ?: database.getTrack(trackId)
@@ -268,21 +277,40 @@ class PlayerController(
         }
     }
 
+    private fun prefetchNextTrack() {
+        val c = controller ?: return
+        val nextIdx = c.nextMediaItemIndex
+        if (nextIdx == androidx.media3.common.C.INDEX_UNSET) return
+        val nextTrack = queueTracks.getOrNull(nextIdx) ?: return
+        if (nextTrack.isOfflineReady) return
+
+        prefetchJob?.cancel()
+        prefetchJob = scope.launch(Dispatchers.IO) {
+            delay(1_500L)
+            runCatching {
+                streamResolver.resolveStream(nextTrack.id, nextTrack.localPath)
+            }
+        }
+    }
+
     private fun startPositionTicker() {
         positionJob?.cancel()
         positionJob = scope.launch {
             while (isActive) {
                 val c = controller
                 if (c != null && c.isPlaying) {
+                    val pos = c.currentPosition.coerceAtLeast(0L)
                     val dur = c.duration.takeIf { it > 0L } ?: _state.value.durationMs
-                    _state.update {
-                        it.copy(
-                            positionMs = c.currentPosition.coerceAtLeast(0L),
-                            durationMs = dur,
-                        )
+                    if (pos != _state.value.positionMs || dur != _state.value.durationMs) {
+                        _state.update {
+                            it.copy(
+                                positionMs = pos,
+                                durationMs = dur,
+                            )
+                        }
                     }
                 }
-                delay(300L)
+                delay(250L)
             }
         }
     }

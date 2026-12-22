@@ -1,5 +1,6 @@
 package dev.ziankyle.lowfreq.ui
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -9,6 +10,7 @@ import dev.ziankyle.lowfreq.core.model.PlaybackUiState
 import dev.ziankyle.lowfreq.core.model.Playlist
 import dev.ziankyle.lowfreq.core.model.ThemePolarity
 import dev.ziankyle.lowfreq.core.model.Track
+import dev.ziankyle.lowfreq.core.security.SecurityGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -19,8 +21,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
+@Immutable
 data class LowfreqUiState(
     val polarity: ThemePolarity = ThemePolarity.VOID,
     val selectedMood: String = "all",
@@ -57,6 +61,7 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
     private val searchSeq = AtomicLong(0L)
     private var homeJob: Job? = null
     private var lyricsJob: Job? = null
+    private val moodFeedCache = ConcurrentHashMap<String, List<Track>>()
 
     init {
         app.playerController.connect()
@@ -136,15 +141,26 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
 
     fun selectMood(mood: String) {
         if (_ui.value.selectedMood == mood && _ui.value.quickPicks.isNotEmpty()) return
+        val cached = moodFeedCache[mood]
+        if (!cached.isNullOrEmpty()) {
+            _ui.update { it.copy(selectedMood = mood, quickPicks = cached, isLoadingHome = false, homeError = null) }
+            return
+        }
         _ui.update { it.copy(selectedMood = mood) }
-        loadHomeFeed(mood)
+        loadHomeFeed(mood, forceRefresh = false)
     }
 
     fun refreshHome() {
-        loadHomeFeed(_ui.value.selectedMood)
+        loadHomeFeed(_ui.value.selectedMood, forceRefresh = true)
     }
 
-    private fun loadHomeFeed(mood: String) {
+    private fun loadHomeFeed(mood: String, forceRefresh: Boolean = false) {
+        if (!forceRefresh) {
+            moodFeedCache[mood]?.takeIf { it.isNotEmpty() }?.let { cached ->
+                _ui.update { it.copy(quickPicks = cached, isLoadingHome = false, homeError = null) }
+                return
+            }
+        }
         homeJob?.cancel()
         homeJob = viewModelScope.launch {
             _ui.update { it.copy(isLoadingHome = true, homeError = null) }
@@ -154,6 +170,7 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
                 onSuccess = { tracks ->
                     val merged = tracks.map { knownMap[it.id] ?: it }
                     if (merged.isNotEmpty()) {
+                        moodFeedCache[mood] = merged
                         _ui.update {
                             it.copy(quickPicks = merged, isLoadingHome = false, homeError = null)
                         }
@@ -183,21 +200,22 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
     }
 
     fun onSearchQueryChange(query: String) {
-        _ui.update { it.copy(searchQuery = query, searchError = null) }
+        val safeQuery = query.take(SecurityGuard.MAX_SEARCH_QUERY_LEN)
+        _ui.update { it.copy(searchQuery = safeQuery, searchError = null) }
         searchJob?.cancel()
-        if (query.isBlank()) {
+        if (safeQuery.isBlank()) {
             _ui.update { it.copy(searchResults = emptyList(), isSearching = false) }
             return
         }
         val reqId = searchSeq.incrementAndGet()
         searchJob = viewModelScope.launch {
             delay(280L)
-            executeSearch(query, reqId, saveHistory = false)
+            executeSearch(SecurityGuard.sanitizeText(safeQuery, SecurityGuard.MAX_SEARCH_QUERY_LEN), reqId, saveHistory = false)
         }
     }
 
     fun submitSearch(query: String = _ui.value.searchQuery) {
-        val trimmed = query.trim()
+        val trimmed = SecurityGuard.sanitizeText(query, SecurityGuard.MAX_SEARCH_QUERY_LEN)
         if (trimmed.isBlank()) return
         _ui.update { it.copy(searchQuery = trimmed, searchError = null) }
         searchJob?.cancel()
@@ -286,7 +304,7 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
     }
 
     fun createPlaylist(name: String, initialTrack: Track? = null) {
-        val trimmed = name.trim()
+        val trimmed = SecurityGuard.sanitizeText(name, SecurityGuard.MAX_PLAYLIST_NAME_LEN)
         if (trimmed.isBlank()) return
         launchIO {
             val id = app.database.createPlaylist(trimmed)
@@ -298,8 +316,9 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
     }
 
     fun renamePlaylist(playlistId: Long, newName: String) {
-        if (newName.isBlank()) return
-        launchIO { app.database.renamePlaylist(playlistId, newName) }
+        val trimmed = SecurityGuard.sanitizeText(newName, SecurityGuard.MAX_PLAYLIST_NAME_LEN)
+        if (trimmed.isBlank()) return
+        launchIO { app.database.renamePlaylist(playlistId, trimmed) }
     }
 
     fun deletePlaylist(playlistId: Long) {

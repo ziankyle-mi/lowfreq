@@ -1,7 +1,9 @@
 package dev.ziankyle.lowfreq.core.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
+@Immutable
 @Serializable
 data class Track(
     val id: String,
@@ -32,6 +34,7 @@ enum class DownloadStatus {
     FAILED,
 }
 
+@Immutable
 @Serializable
 data class Playlist(
     val id: Long,
@@ -42,12 +45,14 @@ data class Playlist(
     val coverUrl: String? = null,
 )
 
+@Immutable
 @Serializable
 data class LyricLine(
     val timeMs: Long,
     val text: String,
 )
 
+@Immutable
 @Serializable
 data class LyricsData(
     val trackId: String,
@@ -59,6 +64,7 @@ data class LyricsData(
     val hasAny: Boolean get() = syncedLines.isNotEmpty() || plainLyrics.isNotBlank()
 }
 
+@Immutable
 @Serializable
 data class ResolvedStream(
     val url: String,
@@ -81,6 +87,7 @@ enum class RepeatMode {
     ONE,
 }
 
+@Immutable
 data class PlaybackUiState(
     val currentTrack: Track? = null,
     val queue: List<Track> = emptyList(),
