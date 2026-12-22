@@ -66,6 +66,8 @@ data class ResolvedStream(
     val bitrateKbps: Int,
     val source: String,
     val expiresAtMs: Long,
+    val userAgent: String = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+    val contentLength: Long = -1L,
 )
 
 enum class ThemePolarity {

@@ -105,45 +105,69 @@ class OfflineDownloadManager(
             val finalFile = File(downloadsDir, "${track.id}.$ext")
             val partFile = File(downloadsDir, "${track.id}.$ext.part")
 
-            val req = Request.Builder()
-                .url(resolved.url)
-                .header(
-                    "User-Agent",
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
-                )
-                .build()
+            var totalBytes = resolved.contentLength
+            var downloadedBytes = 0L
+            var lastReportedPct = 1
+            val chunkSize = 512L * 1024L
 
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                val body = resp.body ?: error("Empty response body")
-                val totalBytes = body.contentLength()
-                var downloadedBytes = 0L
-                var lastReportedPct = 1
+            FileOutputStream(partFile).use { output ->
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    if (totalBytes > 0L && downloadedBytes >= totalBytes) break
+                    val chunkEnd = if (totalBytes > 0L) {
+                        minOf(downloadedBytes + chunkSize - 1L, totalBytes - 1L)
+                    } else {
+                        downloadedBytes + chunkSize - 1L
+                    }
 
-                body.byteStream().use { input ->
-                    FileOutputStream(partFile).use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            output.write(buffer, 0, read)
-                            downloadedBytes += read
-                            if (totalBytes > 0L) {
-                                val pct = ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(1, 99)
-                                if (pct >= lastReportedPct + 4) {
-                                    lastReportedPct = pct
-                                    _activeLabel.value = "${track.title} · $pct%"
-                                    database.updateDownloadState(
-                                        trackId = track.id,
-                                        status = DownloadStatus.DOWNLOADING,
-                                        progress = pct,
-                                    )
+                    val req = Request.Builder()
+                        .url(resolved.url)
+                        .header("User-Agent", resolved.userAgent)
+                        .header("Range", "bytes=$downloadedBytes-$chunkEnd")
+                        .build()
+
+                    var hitEof = false
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (resp.code == 416) {
+                            hitEof = true
+                            return@use
+                        }
+                        if (resp.code != 200 && resp.code != 206) error("HTTP ${resp.code}")
+
+                        resp.header("Content-Range")?.substringAfter('/', "")?.toLongOrNull()?.let {
+                            if (it > 0L) totalBytes = it
+                        }
+
+                        val body = resp.body ?: error("Empty response body")
+                        var chunkRead = 0L
+                        body.byteStream().use { input ->
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                output.write(buffer, 0, read)
+                                downloadedBytes += read
+                                chunkRead += read
+                                if (totalBytes > 0L) {
+                                    val pct = ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(1, 99)
+                                    if (pct >= lastReportedPct + 4) {
+                                        lastReportedPct = pct
+                                        _activeLabel.value = "${track.title} · $pct%"
+                                        database.updateDownloadState(
+                                            trackId = track.id,
+                                            status = DownloadStatus.DOWNLOADING,
+                                            progress = pct,
+                                        )
+                                    }
                                 }
                             }
                         }
-                        output.flush()
+                        if (chunkRead == 0L || resp.code == 200) {
+                            hitEof = true
+                        }
                     }
+                    if (hitEof) break
                 }
+                output.flush()
             }
 
             if (finalFile.exists()) finalFile.delete()

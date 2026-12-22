@@ -118,27 +118,29 @@ class InnerTubeClient(
             if (!mime.startsWith("audio/")) return@mapNotNull null
             val bitrate = obj["bitrate"]?.jsonPrimitive?.intOrNull ?: 0
             val itag = obj["itag"]?.jsonPrimitive?.intOrNull ?: 0
-            Triple(url, mime, bitrate to itag)
+            val contentLength = obj["contentLength"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: -1L
+            AudioCandidate(url, mime, bitrate, itag, contentLength)
         }
 
-        val best = audioFormats.maxByOrNull { (_, mime, meta) ->
-            val (bitrate, itag) = meta
+        val best = audioFormats.maxByOrNull { c ->
             val preferenceBonus = when {
-                itag == 251 -> 500_000
-                itag == 140 -> 450_000
-                mime.contains("opus") -> 300_000
-                mime.contains("mp4a") -> 250_000
+                c.itag == 251 -> 500_000
+                c.itag == 140 -> 450_000
+                c.mime.contains("opus") -> 300_000
+                c.mime.contains("mp4a") -> 250_000
                 else -> 0
             }
-            preferenceBonus + bitrate
+            preferenceBonus + c.bitrate
         } ?: return null
 
         return ResolvedStream(
-            url = best.first,
-            mimeType = best.second.substringBefore(';'),
-            bitrateKbps = (best.third.first / 1000).coerceAtLeast(64),
+            url = best.url,
+            mimeType = best.mime.substringBefore(';'),
+            bitrateKbps = (best.bitrate / 1000).coerceAtLeast(64),
             source = "innertube:${profile.name.lowercase()}",
             expiresAtMs = System.currentTimeMillis() + (expiresSec * 1000L) - 300_000L,
+            userAgent = profile.userAgent,
+            contentLength = best.contentLength,
         )
     }
 
@@ -280,6 +282,14 @@ class InnerTubeClient(
         }
     }
 
+    private data class AudioCandidate(
+        val url: String,
+        val mime: String,
+        val bitrate: Int,
+        val itag: Int,
+        val contentLength: Long,
+    )
+
     private data class ClientProfile(
         val name: String,
         val version: String,
@@ -298,15 +308,6 @@ class InnerTubeClient(
 
         private val PLAYER_CLIENTS = listOf(
             ClientProfile(
-                name = "ANDROID_VR",
-                version = "1.61.48",
-                headerId = "28",
-                userAgent = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-                osName = "Android",
-                osVersion = "12L",
-                deviceModel = "Quest 3",
-            ),
-            ClientProfile(
                 name = "IOS",
                 version = "20.10.4",
                 headerId = "5",
@@ -314,6 +315,15 @@ class InnerTubeClient(
                 osName = "iPhone",
                 osVersion = "18.3.2.22D82",
                 deviceModel = "iPhone16,2",
+            ),
+            ClientProfile(
+                name = "ANDROID_VR",
+                version = "1.65.10",
+                headerId = "28",
+                userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                osName = "Android",
+                osVersion = "12L",
+                deviceModel = "Quest 3",
             ),
             ClientProfile(
                 name = "ANDROID_MUSIC",
