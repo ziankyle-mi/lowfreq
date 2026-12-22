@@ -1,6 +1,7 @@
 package dev.ziankyle.lowfreq.ui.player
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -12,6 +13,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -44,11 +46,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import dev.ziankyle.lowfreq.core.data.lyrics.LrcParser
 import dev.ziankyle.lowfreq.core.model.DownloadStatus
 import dev.ziankyle.lowfreq.core.model.LyricsData
@@ -586,79 +592,145 @@ private fun LyricsPanel(
         lyrics.hasSynced -> {
             val activeIndex = LrcParser.activeIndexAt(lyrics.syncedLines, positionMs)
 
-            LaunchedEffect(activeIndex) {
-                if (activeIndex >= 0) {
-                    listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
-                }
-            }
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val viewportHeight = maxHeight
+                val verticalPad = (viewportHeight * 0.36f).coerceAtLeast(96.dp)
 
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
-                itemsIndexed(lyrics.syncedLines, key = { i, line -> "${i}_${line.timeMs}" }) { idx, line ->
-                    val isActive = idx == activeIndex
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onSeek(line.timeMs) }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .width(52.dp)
-                                .padding(top = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (isActive) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(2.5.dp)
-                                        .height(14.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.accent),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            Text(
-                                text = formatMonoTime(line.timeMs),
-                                style = MonoMetaStyle,
-                                color = if (isActive) colors.inkPrimary else colors.inkMuted.copy(alpha = 0.65f),
-                            )
-                        }
-
-                        Spacer(Modifier.width(10.dp))
-
-                        Text(
-                            text = line.text,
-                            style = MaterialTheme.typography.headlineSmall.copy(
-                                fontSize = 19.sp,
-                                lineHeight = 26.sp,
-                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                            ),
-                            color = if (isActive) colors.inkPrimary else colors.inkMuted,
-                            modifier = Modifier.weight(1f),
+                LaunchedEffect(activeIndex) {
+                    if (activeIndex >= 0) {
+                        listState.animateScrollToItem(
+                            index = activeIndex,
+                            scrollOffset = 0,
                         )
                     }
                 }
+
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 30.dp,
+                        end = 30.dp,
+                        top = verticalPad,
+                        bottom = verticalPad,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(26.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    itemsIndexed(lyrics.syncedLines, key = { i, line -> "${i}_${line.timeMs}" }) { idx, line ->
+                        val isActive = idx == activeIndex
+                        val dist = if (activeIndex >= 0) abs(idx - activeIndex) else 1
+                        val targetColor = when {
+                            isActive -> colors.inkPrimary
+                            dist == 1 -> colors.inkSecondary.copy(alpha = 0.62f)
+                            else -> colors.inkMuted.copy(alpha = 0.35f)
+                        }
+                        val animatedColor by animateColorAsState(
+                            targetValue = targetColor,
+                            animationSpec = tween(LowfreqMotion.SettleMs, easing = LowfreqMotion.EaseOut),
+                            label = "lyricColor",
+                        )
+                        val scale by animateFloatAsState(
+                            targetValue = if (isActive) 1.0f else if (dist == 1) 0.90f else 0.84f,
+                            animationSpec = tween(LowfreqMotion.SettleMs, easing = LowfreqMotion.EaseOut),
+                            label = "lyricScale",
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onSeek(line.timeMs) }
+                                .padding(vertical = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = line.text,
+                                textAlign = TextAlign.Center,
+                                style = MaterialTheme.typography.headlineMedium.copy(
+                                    fontSize = 26.sp,
+                                    lineHeight = 34.sp,
+                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                    letterSpacing = if (isActive) (-0.5).sp else (-0.1).sp,
+                                ),
+                                color = animatedColor,
+                            )
+                            if (isActive) {
+                                Spacer(Modifier.height(12.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .width(24.dp)
+                                        .height(2.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.accent),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Soft top & bottom fade masks so lyrics dissolve into the ground with zero hard clipping
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(colors.ground, Color.Transparent),
+                            ),
+                        ),
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(64.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, colors.ground),
+                            ),
+                        ),
+                )
             }
         }
 
         else -> {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = 20.dp),
-            ) {
-                Text(
-                    text = lyrics.plainLyrics,
-                    style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 26.sp),
-                    color = colors.inkPrimary,
+            Box(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 30.dp, vertical = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = lyrics.plainLyrics,
+                        textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 18.sp,
+                            lineHeight = 28.sp,
+                        ),
+                        color = colors.inkPrimary,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .background(Brush.verticalGradient(listOf(colors.ground, Color.Transparent))),
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, colors.ground))),
                 )
             }
         }

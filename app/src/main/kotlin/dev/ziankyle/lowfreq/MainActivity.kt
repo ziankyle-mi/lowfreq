@@ -56,6 +56,7 @@ import dev.ziankyle.lowfreq.core.model.ThemePolarity
 import dev.ziankyle.lowfreq.ui.LowfreqViewModel
 import dev.ziankyle.lowfreq.ui.components.AddToPlaylistSheet
 import dev.ziankyle.lowfreq.ui.components.CreatePlaylistDialog
+import dev.ziankyle.lowfreq.ui.components.LaunchIntroOverlay
 import dev.ziankyle.lowfreq.ui.components.LowfreqIcons
 import dev.ziankyle.lowfreq.ui.components.TrackActionSheet
 import dev.ziankyle.lowfreq.ui.home.HomeScreen
@@ -126,6 +127,7 @@ private fun LowfreqRoot(
     val colors = lowfreqColors
     var activeTab by rememberSaveable { mutableIntStateOf(0) }
     var playerExpanded by rememberSaveable { mutableStateOf(false) }
+    var showLaunchIntro by rememberSaveable { mutableStateOf(true) }
 
     val openPlaylist = uiState.openPlaylistId?.let { id ->
         uiState.playlists.firstOrNull { it.id == id }
@@ -328,6 +330,13 @@ private fun LowfreqRoot(
                 onConfirm = { name ->
                     viewModel.createPlaylist(name, initialTrack = uiState.trackPendingPlaylistAdd)
                 },
+            )
+        }
+
+        // Subtle logo launch animation (cold start only)
+        if (showLaunchIntro) {
+            LaunchIntroOverlay(
+                onFinished = { showLaunchIntro = false },
             )
         }
     }

@@ -4,20 +4,27 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Outer subtle acoustic ring -->
+    <!-- Graduated Sub-Bass Disc (bone white #ECEAE3) -->
     <path
-        android:fillColor="#00000000"
-        android:pathData="M54,28 A26,26 0 1,1 53.99,28 Z"
-        android:strokeWidth="2.4"
-        android:strokeColor="#ECEAE3" />
-    <!-- Inner subtle groove -->
+        android:fillColor="#ECEAE3"
+        android:pathData="M37.84,32.55 h32.32 v1.10 h-32.32 z" />
     <path
-        android:fillColor="#00000000"
-        android:pathData="M54,39 A15,15 0 1,1 53.99,39 Z"
-        android:strokeWidth="1.4"
-        android:strokeColor="#6E6B65" />
-    <!-- Archival vermilion center dot -->
+        android:fillColor="#ECEAE3"
+        android:pathData="M32.29,38.48 h43.42 v1.45 h-43.42 z" />
+    <path
+        android:fillColor="#ECEAE3"
+        android:pathData="M29.07,45.05 h49.86 v2.10 h-49.86 z" />
+    <path
+        android:fillColor="#ECEAE3"
+        android:pathData="M28.00,52.42 h52.00 v2.95 h-52.00 z" />
+    <path
+        android:fillColor="#ECEAE3"
+        android:pathData="M29.55,60.40 h48.90 v3.80 h-48.90 z" />
+    <path
+        android:fillColor="#ECEAE3"
+        android:pathData="M34.78,68.75 h38.44 v4.50 h-38.44 z" />
+    <!-- Archival vermilion hardware dot (#C24732) -->
     <path
         android:fillColor="#C24732"
-        android:pathData="M54,49.5 A4.5,4.5 0 1,1 53.99,49.5 Z" />
+        android:pathData="M70.03,73.21 A2.65,2.65 0 1,1 70.02,73.21 Z" />
 </vector>
