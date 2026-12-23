@@ -48,6 +48,7 @@
     in vec2 uv;
     uniform sampler2D swell, chop, ripple;
     uniform float aspect;
+    uniform float time;
     out vec4 color;
 
     const vec3 sizes = ${tileSizes};
@@ -72,7 +73,12 @@
       vec3 b = sampleSea(chop, p - a.xy * .018, sizes.y);
       p -= ray * (.0026 * b.z / angle);
       vec3 c = sampleSea(ripple, p - b.xy * .003, sizes.z);
-      vec2 slope = .027 * a.xy + .019 * b.xy + .011 * c.xy;
+      // Wind crosses the water in patches. Small ripples respond more than
+      // the underlying swell, leaving quieter stretches between wave groups.
+      float breeze = .5 + .28 * sin(dot(p, vec2(.62, .25)) - .94 * time)
+                        + .22 * sin(dot(p, vec2(-.31, .46)) + 1.21 * time);
+      vec2 slope = .027 * a.xy + mix(.015, .022, breeze) * b.xy
+                              + mix(.005, .014, breeze) * c.xy;
       vec3 normal = normalize(vec3(-slope.x, 1., -slope.y));
       vec3 reflected = reflect(normalize(vec3(x, -angle, 1.)), normal);
 
@@ -115,6 +121,7 @@
   const surface = program(water);
   gl.useProgram(surface);
   const aspect = gl.getUniformLocation(surface, 'aspect');
+  const windClock = gl.getUniformLocation(surface, 'time');
   const attachments = ['swell', 'chop', 'ripple'].map((name, i) => {
     gl.activeTexture(gl.TEXTURE0 + i);
     const texture = gl.createTexture();
@@ -159,6 +166,7 @@
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.useProgram(surface);
+    gl.uniform1f(windClock, time);
     for (let i = 0; i < 3; i++) {
       gl.activeTexture(gl.TEXTURE0 + i);
       gl.generateMipmap(gl.TEXTURE_2D);
