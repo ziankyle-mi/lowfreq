@@ -64,8 +64,8 @@ fun LyricsPanel(
 
     when {
         isLoading -> {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                EmptyNotice(message = "loading lyrics...")
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                dev.ziankyle.lowfreq.ui.components.SkeletonRows(count = 5)
             }
         }
 

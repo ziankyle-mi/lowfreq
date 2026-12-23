@@ -289,10 +289,7 @@ fun HomeScreen(
 
         if (uiState.isLoadingHome && uiState.quickPicks.isEmpty()) {
             item(key = "loading") {
-                EmptyNotice(
-                    message = "loading feed...",
-                    subtext = "pulling audio streams",
-                )
+                dev.ziankyle.lowfreq.ui.components.SkeletonRows(count = 7)
             }
         } else if (uiState.homeError != null && uiState.quickPicks.isEmpty()) {
             item(key = "error") {
@@ -326,6 +323,17 @@ fun HomeScreen(
                     showDivider = index < visiblePicks.lastIndex,
                     onClick = { onPlayTrack(track, uiState.quickPicks, "quick picks") },
                     onMoreClick = { onTrackMore(track) },
+                )
+            }
+        }
+
+        if (uiState.recentRecommendations.isEmpty() && !uiState.isLoadingHome && uiState.quickPicks.isNotEmpty()) {
+            item(key = "recent_recs_empty") {
+                Spacer(Modifier.height(28.dp))
+                SectionHeader(title = "Based on recent", trailing = null)
+                EmptyNotice(
+                    message = "no picks yet",
+                    subtext = "play a few songs and your picks show up here",
                 )
             }
         }

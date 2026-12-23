@@ -49,20 +49,20 @@ val JetBrainsMonoFamily = FontFamily(
 )
 
 val MonoMetaStyle = TextStyle(
-    fontFamily = JetBrainsMonoFamily,
-    fontWeight = FontWeight.Normal,
-    fontSize = 11.sp,
-    lineHeight = 15.sp,
-    letterSpacing = 0.2.sp,
+    fontFamily = InterFamily,
+    fontWeight = FontWeight.Medium,
+    fontSize = 12.sp,
+    lineHeight = 16.sp,
+    letterSpacing = 0.1.sp,
     fontFeatureSettings = "tnum",
 )
 
 val MonoIndexStyle = TextStyle(
-    fontFamily = JetBrainsMonoFamily,
+    fontFamily = InterFamily,
     fontWeight = FontWeight.Medium,
-    fontSize = 11.sp,
-    lineHeight = 14.sp,
-    letterSpacing = 0.4.sp,
+    fontSize = 12.sp,
+    lineHeight = 15.sp,
+    letterSpacing = 0.2.sp,
     fontFeatureSettings = "tnum",
 )
 
@@ -91,8 +91,8 @@ val LowfreqTypography = Typography(
     titleMedium = TextStyle(
         fontFamily = InterFamily,
         fontWeight = FontWeight.Medium,
-        fontSize = 15.sp,
-        lineHeight = 20.sp,
+        fontSize = 16.sp,
+        lineHeight = 21.sp,
         letterSpacing = (-0.15).sp,
     ),
     titleSmall = TextStyle(
@@ -105,15 +105,15 @@ val LowfreqTypography = Typography(
     bodyLarge = TextStyle(
         fontFamily = InterFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
-        lineHeight = 22.sp,
+        fontSize = 16.sp,
+        lineHeight = 24.sp,
         letterSpacing = 0.sp,
     ),
     bodyMedium = TextStyle(
         fontFamily = InterFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 13.sp,
-        lineHeight = 18.sp,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
         letterSpacing = 0.sp,
     ),
     labelMedium = TextStyle(
