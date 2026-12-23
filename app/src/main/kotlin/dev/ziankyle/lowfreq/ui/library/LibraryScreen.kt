@@ -2,10 +2,12 @@ package dev.ziankyle.lowfreq.ui.library
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,15 +31,19 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -93,111 +99,105 @@ fun LibraryScreen(
                 modifier = Modifier.semantics { heading() },
             )
 
+            val newInteraction = remember { MutableInteractionSource() }
+            val newPressed by newInteraction.collectIsPressedAsState()
+            val newAlpha by animateFloatAsState(
+                targetValue = if (newPressed) 0.55f else 1f,
+                animationSpec = tween(if (reducedMotion) 0 else LowfreqMotion.MicroMs, easing = LowfreqMotion.EaseOut),
+                label = "newPressAlpha",
+            )
+
             Row(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.surface)
-                    .border(0.75.dp, colors.hairline.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
-                    .clickable(onClick = onCreatePlaylist)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .graphicsLayer { alpha = newAlpha }
+                    .clickable(
+                        interactionSource = newInteraction,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = {
+                            tactile?.tick()
+                            onCreatePlaylist()
+                        },
+                    )
+                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Icon(
                     imageVector = LowfreqIcons.Plus,
                     contentDescription = null,
                     tint = colors.inkPrimary,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(14.dp),
                 )
                 Text(
                     text = "new",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
                     color = colors.inkPrimary,
                 )
             }
         }
 
-        // Material 3 Expressive Connected Button Group:
-        // Outer corners pill-rounded (20dp), inner joins subtle (6dp), active segment morphs to full pill (18dp)
+        // Minimalist plain-text archive tabs (no pills, no boxes — crisp ink + hairline underline)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(22.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             ARCHIVE_TABS.forEachIndexed { idx, label ->
                 val isSelected = selectedTab == idx
                 val duration = if (reducedMotion) 0 else LowfreqMotion.MicroMs
-                val startTarget = when {
-                    isSelected -> 18.dp
-                    idx == 0 -> 20.dp
-                    else -> 6.dp
-                }
-                val endTarget = when {
-                    isSelected -> 18.dp
-                    idx == ARCHIVE_TABS.lastIndex -> 20.dp
-                    else -> 6.dp
-                }
-                val startRadius by animateDpAsState(
-                    targetValue = startTarget,
+                val labelColor by animateColorAsState(
+                    targetValue = if (isSelected) colors.inkPrimary else colors.inkMuted,
                     animationSpec = tween(duration, easing = LowfreqMotion.EaseOut),
-                    label = "connStart",
+                    label = "archiveTabText",
                 )
-                val endRadius by animateDpAsState(
-                    targetValue = endTarget,
+                val underlineWidth by animateDpAsState(
+                    targetValue = if (isSelected) 18.dp else 0.dp,
                     animationSpec = tween(duration, easing = LowfreqMotion.EaseOut),
-                    label = "connEnd",
+                    label = "archiveTabUnderline",
                 )
-                val segBg by animateColorAsState(
-                    targetValue = if (isSelected) colors.inkPrimary else colors.surface,
-                    animationSpec = tween(duration, easing = LowfreqMotion.EaseOut),
-                    label = "connBg",
-                )
-                val segFg by animateColorAsState(
-                    targetValue = if (isSelected) colors.inkInverse else colors.inkSecondary,
-                    animationSpec = tween(duration, easing = LowfreqMotion.EaseOut),
-                    label = "connFg",
-                )
-                val segBorder by animateColorAsState(
-                    targetValue = if (isSelected) colors.inkPrimary else colors.hairline.copy(alpha = 0.6f),
-                    animationSpec = tween(duration, easing = LowfreqMotion.EaseOut),
-                    label = "connBorder",
-                )
-                val segShape = RoundedCornerShape(
-                    topStart = startRadius,
-                    bottomStart = startRadius,
-                    topEnd = endRadius,
-                    bottomEnd = endRadius,
-                )
+                val interactionSource = remember { MutableInteractionSource() }
 
-                Box(
+                Column(
                     modifier = Modifier
-                        .weight(1f)
                         .heightIn(min = 48.dp)
-                        .clip(segShape)
-                        .background(segBg)
-                        .border(width = 0.75.dp, color = segBorder, shape = segShape)
                         .semantics { selected = isSelected }
-                        .clickable {
-                            if (selectedTab != idx) {
-                                tactile?.tick()
-                                selectedTab = idx
-                            }
-                        }
-                        .padding(vertical = 11.dp),
-                    contentAlignment = Alignment.Center,
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            role = Role.Tab,
+                            onClick = {
+                                if (selectedTab != idx) {
+                                    tactile?.tick()
+                                    selectedTab = idx
+                                }
+                            },
+                        ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
                     Text(
                         text = label,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = segFg,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                        ),
+                        color = labelColor,
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(underlineWidth)
+                            .height(1.5.dp)
+                            .background(colors.inkPrimary),
                     )
                 }
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
 
         // Subtle storage strip
         Row(
