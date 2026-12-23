@@ -1,6 +1,8 @@
 package dev.ziankyle.lowfreq.ui.home
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,6 +12,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,17 +44,24 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.ziankyle.lowfreq.core.data.recommendation.HomeMode
+import dev.ziankyle.lowfreq.ui.theme.LocalReducedMotion
 import dev.ziankyle.lowfreq.ui.theme.LowfreqMotion
 import dev.ziankyle.lowfreq.core.feedback.LocalTactile
 import dev.ziankyle.lowfreq.core.model.ThemePolarity
@@ -69,6 +82,7 @@ import dev.ziankyle.lowfreq.ui.theme.lowfreqColors
 fun HomeScreen(
     uiState: LowfreqUiState,
     activeTrackId: String?,
+    onSelectMode: (HomeMode) -> Unit,
     onRefresh: () -> Unit,
     onTogglePolarity: () -> Unit,
     onPlayTrack: (Track, List<Track>, String) -> Unit,
@@ -78,6 +92,7 @@ fun HomeScreen(
 ) {
     val colors = lowfreqColors
     val tactile = LocalTactile.current
+    val reducedMotion = LocalReducedMotion.current
     val resumeTrack = uiState.recentTracks.firstOrNull() ?: uiState.quickPicks.firstOrNull()
     val offlineCount = uiState.downloadedTracks.count { it.isOfflineReady }
     val isRefreshing = uiState.isLoadingHome && uiState.quickPicks.isNotEmpty()
@@ -112,7 +127,7 @@ fun HomeScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 16.dp),
+                    .padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -177,6 +192,67 @@ fun HomeScreen(
                     }
                 }
             }
+        }
+
+        item(key = "modes") {
+            // Minimalist plain-text mode tabs (no pills, no boxes — crisp ink + hairline underline)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(22.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                HomeMode.entries.forEach { mode ->
+                    val isSelected = uiState.selectedMode == mode
+                    val duration = if (reducedMotion) 0 else LowfreqMotion.MicroMs
+                    val labelColor by animateColorAsState(
+                        targetValue = if (isSelected) colors.inkPrimary else colors.inkMuted,
+                        animationSpec = tween(duration, easing = LowfreqMotion.EaseOut),
+                        label = "modeTextColor",
+                    )
+                    val underlineWidth by animateDpAsState(
+                        targetValue = if (isSelected) 18.dp else 0.dp,
+                        animationSpec = tween(duration, easing = LowfreqMotion.EaseOut),
+                        label = "modeUnderlineWidth",
+                    )
+                    val interactionSource = remember { MutableInteractionSource() }
+
+                    Column(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .semantics { selected = isSelected }
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                                role = Role.Tab,
+                                onClick = {
+                                    tactile?.tick()
+                                    onSelectMode(mode)
+                                },
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            text = mode.label,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                            ),
+                            color = labelColor,
+                        )
+                        Spacer(Modifier.height(5.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(underlineWidth)
+                                .height(1.5.dp)
+                                .background(colors.inkPrimary),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
         }
 
         if (resumeTrack != null) {

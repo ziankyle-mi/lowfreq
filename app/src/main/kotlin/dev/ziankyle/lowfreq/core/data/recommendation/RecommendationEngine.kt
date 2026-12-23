@@ -7,14 +7,46 @@ import kotlin.math.exp
 import kotlin.random.Random
 
 /**
- * Automatic time-of-day listening context — drives cold-start curation and subtle
- * context matching without requiring manual mood pills in the UI.
+ * Home feed modes — displayed as minimal plain text tabs (no pills).
+ * `ALL` adapts automatically to listening history + time of day; specific modes
+ * run the same multi-seed radio + consensus algorithm tailored to that vibe.
+ */
+enum class HomeMode(val label: String) {
+    ALL("all"),
+    RELAX("relax"),
+    COMMUTE("commute"),
+    WORKOUT("workout"),
+    LATE("late"),
+    CODING("coding"),
+    READING("reading");
+
+    fun toListeningContextOrNull(): ListeningContext? = when (this) {
+        ALL -> null
+        RELAX -> ListeningContext.RELAX
+        COMMUTE -> ListeningContext.COMMUTE
+        WORKOUT -> ListeningContext.WORKOUT
+        LATE -> ListeningContext.LATE
+        CODING -> ListeningContext.CODING
+        READING -> ListeningContext.READING
+    }
+
+    companion object {
+        fun fromLabel(raw: String): HomeMode =
+            entries.firstOrNull { it.label.equals(raw, ignoreCase = true) } ?: ALL
+    }
+}
+
+/**
+ * Listening context used both for automatic time-of-day curation (in `all` mode)
+ * and for explicit text-tab modes (`relax`, `commute`, `workout`, `late`, `coding`, `reading`).
  */
 enum class ListeningContext {
     COMMUTE,
     WORKOUT,
     RELAX,
-    LATE;
+    LATE,
+    CODING,
+    READING;
 
     companion object {
         fun fromEpochMillis(epochMs: Long): ListeningContext {
@@ -35,6 +67,7 @@ data class PlayEvent(
     val trackId: String,
     val artist: String,
     val playedAt: Long,
+    val mode: String = HomeMode.ALL.label,
 )
 
 data class CuratedSeed(
@@ -53,14 +86,15 @@ data class TasteProfile(
     val recentTitleArtistKeys: Set<String>,
     val likedTrackIds: Set<String>,
     val context: ListeningContext,
+    val mode: HomeMode = HomeMode.ALL,
 ) {
     val hasHistory: Boolean get() = seedTracks.isNotEmpty()
 }
 
 /**
- * Curated, non-generic reference seeds per context for cold-start and thin-history blending.
- * Chosen for strong sonic identity so YouTube Music's RDAMVM radio branches into genuinely
- * cohesive, high-taste catalogs rather than generic stock mixes.
+ * Curated, non-generic reference seeds per context for cold-start and mode-focused radios.
+ * Chosen for strong sonic identity so YouTube Music's RDAMVM radio branches into cohesive,
+ * high-taste catalogs rather than generic stock playlists.
  */
 object CuratedSeeds {
 
@@ -116,6 +150,32 @@ object CuratedSeeds {
         CuratedSeed("Solange", "Cranes in the Sky"),
     )
 
+    private val codingSeeds = listOf(
+        CuratedSeed("Aphex Twin", "Xtal"),
+        CuratedSeed("Boards of Canada", "Roygbiv"),
+        CuratedSeed("Four Tet", "Two Thousand and Seventeen"),
+        CuratedSeed("Floating Points", "Bias"),
+        CuratedSeed("Bicep", "Glue"),
+        CuratedSeed("Jon Hopkins", "Open Eye Signal"),
+        CuratedSeed("Rival Consoles", "Untravel"),
+        CuratedSeed("Nils Frahm", "Says"),
+        CuratedSeed("Tycho", "Awake"),
+        CuratedSeed("Caribou", "Odessa"),
+    )
+
+    private val readingSeeds = listOf(
+        CuratedSeed("Brian Eno", "An Ending (Ascent)"),
+        CuratedSeed("Ryuichi Sakamoto", "Merry Christmas Mr. Lawrence"),
+        CuratedSeed("Aphex Twin", "Avril 14th"),
+        CuratedSeed("Hiroshi Yoshimura", "Green"),
+        CuratedSeed("Nils Frahm", "Ambre"),
+        CuratedSeed("Max Richter", "On the Nature of Daylight"),
+        CuratedSeed("Ichiko Aoba", "Porcelain"),
+        CuratedSeed("Olafur Arnalds", "Near Light"),
+        CuratedSeed("Grouper", "Headache"),
+        CuratedSeed("Harold Budd", "Balthus Bemused by Color"),
+    )
+
     fun forContext(
         context: ListeningContext,
         count: Int = 3,
@@ -126,6 +186,8 @@ object CuratedSeeds {
             ListeningContext.COMMUTE -> commuteSeeds
             ListeningContext.WORKOUT -> workoutSeeds
             ListeningContext.RELAX -> relaxSeeds
+            ListeningContext.CODING -> codingSeeds
+            ListeningContext.READING -> readingSeeds
         }
         return pool.shuffled(random)
             .distinctBy { it.artist.lowercase(Locale.US) }
@@ -136,9 +198,11 @@ object CuratedSeeds {
 /**
  * Local-first Quick Picks recommendation engine:
  * 1. Builds a time-decayed, context-aware TasteProfile from SQLite play events, likes & playlists.
- * 2. Selects 3 seed tracks that reflect both current session momentum (e.g. a 5-song Frank Ocean run)
- *    and time-of-day context (commute / workout / relax / late).
- * 3. Scores multi-seed radio candidates using consensus overlap, artist affinity, quality/anti-generic
+ * 2. In `all` mode: selects 3 seed tracks driven by session momentum (e.g. a 5-song Frank Ocean run)
+ *    plus automatic time-of-day context matching.
+ * 3. In specific modes (`relax`, `commute`, `workout`, `late`, `coding`, `reading`): prioritizes
+ *    the user's own history recorded in that mode and blends with curated non-generic seeds.
+ * 4. Scores multi-seed radio candidates using consensus overlap, artist affinity, quality/anti-generic
  *    filtering, recency suppression, and middle-ground artist diversity spacing.
  */
 object RecommendationEngine {
@@ -147,7 +211,7 @@ object RecommendationEngine {
     private const val HALF_LIFE_MS = 18.0 * 60.0 * 60.0 * 1000.0 // 18 hours
     private const val LN2 = 0.6931471805599453
     private const val MIN_DURATION_MS = 60_000L // skip tiny skits / shorts
-    private const val MAX_DURATION_MS = 12L * 60L * 1000L // allow long ambient cuts (e.g. Aphex Twin) while dropping 1hr loops
+    private const val MAX_DURATION_MS = 12L * 60L * 1000L // allow long ambient cuts while dropping 1hr loops
 
     private val JUNK_TITLE_PATTERNS = listOf(
         Regex("\\b1\\s*hour\\b", RegexOption.IGNORE_CASE),
@@ -159,7 +223,7 @@ object RecommendationEngine {
         Regex("\\b8d\\s*audio\\b", RegexOption.IGNORE_CASE),
         Regex("\\blyrics?\\s*video\\b", RegexOption.IGNORE_CASE),
         Regex("\\b(full\\s+album|playlist|compilation|megamix|nonstop\\s+mix)\\b", RegexOption.IGNORE_CASE),
-        Regex("\\b(workout|study|sleep|chill|commute)\\s+(mix|music|playlist|beats)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(workout|study|sleep|chill|commute|coding|reading)\\s+(mix|music|playlist|beats)\\b", RegexOption.IGNORE_CASE),
         Regex("\\binstrumental\\s+(version|beat|loop)\\b", RegexOption.IGNORE_CASE),
         Regex("\\btiktok\\s+(version|remix|mix)\\b", RegexOption.IGNORE_CASE),
     )
@@ -168,22 +232,40 @@ object RecommendationEngine {
     private val TITLE_PARENS_REGEX = Regex("\\s*[\\(\\[](?:feat\\.?|ft\\.?|official|audio|video|remaster(?:ed)?|explicit|single|album|hq|hd)[^\\)\\]]*[\\)\\]]", RegexOption.IGNORE_CASE)
     private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
 
+    private data class ScoredCandidate(
+        val track: Track,
+        val primaryArtist: String,
+        val dedupeKey: String,
+        var seedHits: Int = 0,
+        var score: Double = 0.0,
+    )
+
     fun buildTasteProfile(
         playEvents: List<PlayEvent>,
         knownTracks: Map<String, Track>,
         likedTracks: List<Track>,
         playlistTracks: List<Track>,
+        mode: HomeMode = HomeMode.ALL,
         nowMs: Long = System.currentTimeMillis(),
         maxSeeds: Int = 3,
         seedRotation: Int = 0,
     ): TasteProfile {
-        val currentContext = ListeningContext.fromEpochMillis(nowMs)
+        val activeContext = mode.toListeningContextOrNull() ?: ListeningContext.fromEpochMillis(nowMs)
+        val sortedEvents = playEvents.sortedByDescending { it.playedAt }
+
+        // In a specific mode (e.g. coding / reading / workout), seed primarily from plays recorded
+        // in that mode so switching to `reading` doesn't pull your `workout` bangers.
+        val seedEvents = if (mode == HomeMode.ALL) {
+            sortedEvents
+        } else {
+            sortedEvents.filter { it.mode.equals(mode.label, ignoreCase = true) }
+        }
+
         val trackScores = LinkedHashMap<String, Double>()
         val artistScores = LinkedHashMap<String, Double>()
 
-        // 1. Play events: strong exponential time decay + current-session burst + time-of-day match
-        val sortedEvents = playEvents.sortedByDescending { it.playedAt }
-        sortedEvents.forEachIndexed { idx, event ->
+        // 1. Play events: strong exponential time decay + session burst + context match
+        seedEvents.forEachIndexed { idx, event ->
             val ageMs = (nowMs - event.playedAt).coerceAtLeast(0L).toDouble()
             val decay = exp(-LN2 * ageMs / HALF_LIFE_MS)
             val sessionBoost = when {
@@ -193,7 +275,7 @@ object RecommendationEngine {
                 else -> 1.0
             }
             val eventContext = ListeningContext.fromEpochMillis(event.playedAt)
-            val contextBoost = if (eventContext == currentContext) 1.35 else 1.0
+            val contextBoost = if (mode == HomeMode.ALL && eventContext == activeContext) 1.35 else 1.0
             val weight = 2.0 * decay * sessionBoost * contextBoost
 
             trackScores[event.trackId] = (trackScores[event.trackId] ?: 0.0) + weight
@@ -204,50 +286,54 @@ object RecommendationEngine {
             }
         }
 
-        // 2. Liked tracks: durable taste anchor
+        // 2. Liked & playlist tracks anchor `ALL` seeds directly; in focused modes they add gentle artist affinity
+        val likeTrackWeight = if (mode == HomeMode.ALL) 1.8 else 0.0
+        val likeArtistWeight = if (mode == HomeMode.ALL) 1.4 else 0.35
         for (track in likedTracks) {
-            trackScores[track.id] = (trackScores[track.id] ?: 0.0) + 1.8
+            if (likeTrackWeight > 0.0) {
+                trackScores[track.id] = (trackScores[track.id] ?: 0.0) + likeTrackWeight
+            }
             extractNormalizedArtists(track.artist).forEachIndexed { aIdx, artist ->
                 val share = if (aIdx == 0) 1.0 else 0.5
-                artistScores[artist] = (artistScores[artist] ?: 0.0) + (1.4 * share)
+                artistScores[artist] = (artistScores[artist] ?: 0.0) + (likeArtistWeight * share)
             }
         }
 
-        // 3. Playlist tracks: gentle background signal
+        val playlistTrackWeight = if (mode == HomeMode.ALL) 0.6 else 0.0
+        val playlistArtistWeight = if (mode == HomeMode.ALL) 0.5 else 0.15
         for (track in playlistTracks) {
-            trackScores[track.id] = (trackScores[track.id] ?: 0.0) + 0.6
+            if (playlistTrackWeight > 0.0) {
+                trackScores[track.id] = (trackScores[track.id] ?: 0.0) + playlistTrackWeight
+            }
             extractNormalizedArtists(track.artist).forEachIndexed { aIdx, artist ->
                 val share = if (aIdx == 0) 1.0 else 0.45
-                artistScores[artist] = (artistScores[artist] ?: 0.0) + (0.5 * share)
+                artistScores[artist] = (artistScores[artist] ?: 0.0) + (playlistArtistWeight * share)
             }
         }
 
-        // Normalize artist scores to 0.0..1.0 relative to top artist
         val totalArtistScore = artistScores.values.sum().coerceAtLeast(1e-6)
         val sortedArtists = artistScores.entries.sortedByDescending { it.value }
         val topArtistEntry = sortedArtists.firstOrNull()
         val maxArtistScore = topArtistEntry?.value?.coerceAtLeast(1e-6) ?: 1.0
         val normalizedAffinity = sortedArtists.associate { (k, v) -> k to (v / maxArtistScore) }
-        val dominanceRatio = if (topArtistEntry != null) {
+        val dominanceRatio = if (topArtistEntry != null && (mode == HomeMode.ALL || seedEvents.isNotEmpty())) {
             (topArtistEntry.value / totalArtistScore).coerceIn(0.0, 1.0)
         } else {
             0.0
         }
 
-        // Select up to 3 distinct seed tracks
         val candidateTrackPool = trackScores.entries
             .sortedByDescending { it.value }
             .mapNotNull { knownTracks[it.key] }
 
         val seeds = selectSeedTracks(
             rankedTracks = candidateTrackPool,
-            dominantArtist = topArtistEntry?.key,
+            dominantArtist = if (seedEvents.isNotEmpty() || mode == HomeMode.ALL) topArtistEntry?.key else null,
             dominanceRatio = dominanceRatio,
             maxSeeds = maxSeeds,
             rotation = seedRotation,
         )
 
-        // Exclude the most recently played songs so Quick Picks recommends fresh songs & cuts
         val recentTrackIds = sortedEvents.take(12).map { it.trackId }.toSet()
         val recentTitleArtistKeys = sortedEvents.take(12)
             .mapNotNull { knownTracks[it.trackId] }
@@ -257,12 +343,13 @@ object RecommendationEngine {
         return TasteProfile(
             seedTracks = seeds,
             artistAffinity = normalizedAffinity,
-            dominantArtist = topArtistEntry?.key,
+            dominantArtist = if (seedEvents.isNotEmpty() || mode == HomeMode.ALL) topArtistEntry?.key else null,
             dominanceRatio = dominanceRatio,
             recentTrackIds = recentTrackIds,
             recentTitleArtistKeys = recentTitleArtistKeys,
             likedTrackIds = likedTracks.map { it.id }.toSet(),
-            context = currentContext,
+            context = activeContext,
+            mode = mode,
         )
     }
 
@@ -275,7 +362,6 @@ object RecommendationEngine {
     ): List<Track> {
         if (rankedTracks.isEmpty() || maxSeeds <= 0) return emptyList()
 
-        // Slight rotation on manual pull-to-refresh among top pool so refresh feels alive
         val rotatedPool = if (rotation > 0 && rankedTracks.size > maxSeeds) {
             val topWindow = rankedTracks.take(minOf(rankedTracks.size, 8))
             val shift = rotation % topWindow.size
@@ -288,8 +374,6 @@ object RecommendationEngine {
         val chosenIds = HashSet<String>()
 
         if (dominantArtist != null && dominanceRatio >= 0.45) {
-            // Strong session focus (e.g. 5 Frank Ocean songs): take up to 2 distinct dominant-artist seeds
-            // plus 1 secondary seed (if available) to anchor same-vibe expansion without being monotone.
             val dominantTracks = rotatedPool.filter { primaryArtistNormalized(it.artist) == dominantArtist }
             val dominantQuota = if (dominanceRatio >= 0.78) maxSeeds else (maxSeeds - 1).coerceAtLeast(1)
             for (t in dominantTracks) {
@@ -303,7 +387,6 @@ object RecommendationEngine {
                 }
             }
         } else {
-            // Diverse listening: prefer seeds from distinct primary artists first
             val usedArtists = HashSet<String>()
             for (t in rotatedPool) {
                 if (chosen.size >= maxSeeds) break
@@ -314,7 +397,6 @@ object RecommendationEngine {
             }
         }
 
-        // Fill any remaining seed slots from top ranked pool
         for (t in rotatedPool) {
             if (chosen.size >= maxSeeds) break
             if (chosenIds.add(t.id)) chosen += t
@@ -322,24 +404,6 @@ object RecommendationEngine {
         return chosen
     }
 
-    private data class ScoredCandidate(
-        val track: Track,
-        val primaryArtist: String,
-        val dedupeKey: String,
-        var seedHits: Int = 0,
-        var score: Double = 0.0,
-    )
-
-    /**
-     * Ranks candidate tracks returned from multiple parallel seed radios.
-     *
-     * Key behaviors:
-     * - Rejects generic / low-quality uploads (1-hour mixes, slowed+reverb, karaoke, etc.).
-     * - Strongly rewards multi-seed consensus (tracks appearing across 2+ seed radios).
-     * - Enforces middle-ground artist balance: up to 4 tracks for a dominant artist (e.g. Frank Ocean
-     *   during a 5-song run) and 2-3 for other artists, so ~4 same-artist + ~8 same-feel artists fill 12 picks.
-     * - Interleaves artists so two tracks by the same artist never sit back-to-back.
-     */
     fun rankCandidates(
         radioBuckets: List<List<Track>>,
         profile: TasteProfile,
@@ -354,7 +418,7 @@ object RecommendationEngine {
 
         radioBuckets.forEachIndexed { bucketIndex, bucket ->
             val bucketWeight = when (bucketIndex) {
-                0 -> 1.15 // strongest seed radio
+                0 -> 1.15
                 1 -> 1.00
                 else -> 0.88
             }
@@ -386,7 +450,6 @@ object RecommendationEngine {
 
         if (candidatesById.isEmpty()) return emptyList()
 
-        // Deduplicate alternate uploads of the same song (same normalized title + artist), keeping higher score
         val deduped = LinkedHashMap<String, ScoredCandidate>()
         for (cand in candidatesById.values) {
             val prev = deduped[cand.dedupeKey]
@@ -395,23 +458,18 @@ object RecommendationEngine {
             }
         }
 
-        // Compute final composite score
         val scoredList = deduped.values.map { cand ->
             var finalScore = cand.score
 
-            // 1. Multi-seed consensus bonus: tracks shared by 2+ seed radios sit right in the vibe core
             if (cand.seedHits >= 2) {
                 finalScore += 1.45 * (cand.seedHits - 1)
             }
 
-            // 2. Artist affinity from user's taste profile
             val artistWeights = extractNormalizedArtists(cand.track.artist)
                 .mapNotNull { profile.artistAffinity[it] }
             val bestAffinity = artistWeights.maxOrNull() ?: 0.0
             finalScore += bestAffinity * 0.95
 
-            // 3. Same-feel discovery nudge: gently lift strong consensus tracks from *other* artists
-            //    so the middle-ground blend stays rich and fresh alongside the dominant artist.
             if (profile.dominantArtist != null &&
                 cand.primaryArtist != profile.dominantArtist &&
                 cand.seedHits >= 2
@@ -419,19 +477,16 @@ object RecommendationEngine {
                 finalScore += 0.35
             }
 
-            // 4. Recency suppression: push down tracks played very recently (keep Quick Picks fresh)
             val isVeryRecent = cand.track.id in profile.recentTrackIds ||
                 cand.dedupeKey in profile.recentTitleArtistKeys
             if (isVeryRecent) {
                 finalScore -= 3.2
             }
 
-            // 5. Mild nudge for older liked favorites that weren't just played
             if (!isVeryRecent && cand.track.id in profile.likedTrackIds) {
                 finalScore += 0.25
             }
 
-            // 6. Optional controlled jitter on pull-to-refresh
             if (randomJitter > 0.0) {
                 finalScore += random.nextDouble(-randomJitter, randomJitter)
             }
@@ -439,11 +494,6 @@ object RecommendationEngine {
             cand.copy(score = finalScore)
         }.sortedByDescending { it.score }
 
-        // Middle-ground artist caps:
-        // - Dominant artist during a strong binge (e.g. 5 Frank Ocean songs): up to 4 of 12 tracks
-        //   (~4 Frank Ocean + ~8 same-feel artists like Daniel Caesar, SZA, Steve Lacy, Blood Orange, Dijon).
-        // - Dominant artist during mixed listening: up to 3 of 12 tracks.
-        // - Any other artist: up to 2 of 12 tracks so no single side artist hijacks the feed.
         val dominantArtistCap = when {
             profile.dominantArtist != null && profile.dominanceRatio >= 0.50 -> 4
             profile.dominantArtist != null -> 3
@@ -455,7 +505,6 @@ object RecommendationEngine {
         val artistCounts = HashMap<String, Int>()
         val remaining = scoredList.toMutableList()
 
-        // Pass 1: strict non-adjacent interleaving + artist caps + exclude very recent plays
         pickWithDiversity(
             remaining = remaining,
             selected = selected,
@@ -469,7 +518,6 @@ object RecommendationEngine {
             enforceNonAdjacent = true,
         )
 
-        // Pass 2: if still short of limit (e.g. tiny radio pool), relax non-adjacent first
         if (selected.size < limit) {
             pickWithDiversity(
                 remaining = remaining,
@@ -485,7 +533,6 @@ object RecommendationEngine {
             )
         }
 
-        // Pass 3: last resort, allow recent tracks if radio pool was unusually sparse
         if (selected.size < limit) {
             pickWithDiversity(
                 remaining = remaining,

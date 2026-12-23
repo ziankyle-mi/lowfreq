@@ -110,6 +110,7 @@ class LowfreqDatabase(context: Context) : SQLiteOpenHelper(
                 track_id TEXT NOT NULL,
                 artist TEXT NOT NULL,
                 played_at INTEGER NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'all',
                 FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE
             )
             """.trimIndent(),
@@ -130,22 +131,24 @@ class LowfreqDatabase(context: Context) : SQLiteOpenHelper(
                     track_id TEXT NOT NULL,
                     artist TEXT NOT NULL,
                     played_at INTEGER NOT NULL,
+                    mode TEXT NOT NULL DEFAULT 'all',
                     FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE
                 )
                 """.trimIndent(),
             )
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_play_events_time ON play_events(played_at DESC)")
-            // Seed initial play_events from existing tracks that were already played
             db.execSQL(
                 """
-                INSERT INTO play_events (track_id, artist, played_at)
-                SELECT id, artist, last_played_at
+                INSERT INTO play_events (track_id, artist, played_at, mode)
+                SELECT id, artist, last_played_at, 'all'
                 FROM tracks
                 WHERE last_played_at > 0
                 ORDER BY last_played_at DESC
                 LIMIT $MAX_PLAY_EVENTS
                 """.trimIndent(),
             )
+        } else if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE play_events ADD COLUMN mode TEXT NOT NULL DEFAULT 'all'")
         }
     }
 
@@ -184,7 +187,7 @@ class LowfreqDatabase(context: Context) : SQLiteOpenHelper(
         }
     }
 
-    fun markPlayed(track: Track) {
+    fun markPlayed(track: Track, mode: String = "all") {
         val now = System.currentTimeMillis()
         upsertTrack(track)
         val db = writableDatabase
@@ -197,6 +200,7 @@ class LowfreqDatabase(context: Context) : SQLiteOpenHelper(
             put("track_id", track.id)
             put("artist", track.artist)
             put("played_at", now)
+            put("mode", mode)
         }
         db.insert("play_events", null, eventCv)
         db.execSQL(
@@ -213,7 +217,7 @@ class LowfreqDatabase(context: Context) : SQLiteOpenHelper(
     fun getRecentPlayEvents(limit: Int = 120): List<PlayEvent> {
         val events = mutableListOf<PlayEvent>()
         readableDatabase.rawQuery(
-            "SELECT track_id, artist, played_at FROM play_events ORDER BY played_at DESC LIMIT ?",
+            "SELECT track_id, artist, played_at, mode FROM play_events ORDER BY played_at DESC LIMIT ?",
             arrayOf(limit.toString()),
         ).use { c ->
             while (c.moveToNext()) {
@@ -221,6 +225,7 @@ class LowfreqDatabase(context: Context) : SQLiteOpenHelper(
                     trackId = c.getString(0),
                     artist = c.getString(1),
                     playedAt = c.getLong(2),
+                    mode = c.getString(3),
                 )
             }
         }
@@ -517,7 +522,7 @@ class LowfreqDatabase(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DB_NAME = "lowfreq.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
         private const val MAX_PLAY_EVENTS = 250
     }
 }

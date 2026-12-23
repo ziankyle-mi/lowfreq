@@ -37,21 +37,10 @@
       <strong>we’re somewhere over water</strong>
       <span>the cabin lights go out</span>
     </p>
-    <button class="download" type="button" aria-live="polite">
+    <a class="download" href="lowfreq.apk" download="lowfreq.apk">
       <span>Download for Android</span>
-    </button>
+    </a>
     <p class="description">Ad-free music with synced lyrics, even offline.</p>
   </main>
-  <script>
-    // Replace this placeholder with a download link when the APK is available.
-    const download = document.querySelector('.download');
-    const label = download.querySelector('span');
-    let reset;
-    download.addEventListener('click', () => {
-      clearTimeout(reset);
-      label.textContent = 'Coming soon';
-      reset = setTimeout(() => { label.textContent = 'Download for Android'; }, 2400);
-    });
-  </script>
 </body>
 </html>

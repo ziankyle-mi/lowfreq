@@ -137,6 +137,7 @@ fun HomeScreenVoidPreview() {
             HomeScreen(
                 uiState = sampleUiState,
                 activeTrackId = "trk_02",
+                onSelectMode = {},
                 onRefresh = {},
                 onTogglePolarity = {},
                 onPlayTrack = { _, _, _ -> },

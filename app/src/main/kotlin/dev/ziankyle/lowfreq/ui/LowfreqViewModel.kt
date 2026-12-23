@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import dev.ziankyle.lowfreq.LowfreqApp
 import dev.ziankyle.lowfreq.core.data.recommendation.CuratedSeeds
+import dev.ziankyle.lowfreq.core.data.recommendation.HomeMode
 import dev.ziankyle.lowfreq.core.data.recommendation.PlayEvent
 import dev.ziankyle.lowfreq.core.data.recommendation.RecommendationEngine
 import dev.ziankyle.lowfreq.core.model.LyricsData
@@ -42,6 +43,7 @@ data class AppSnackbarState(
 @Immutable
 data class LowfreqUiState(
     val polarity: ThemePolarity = ThemePolarity.VOID,
+    val selectedMode: HomeMode = HomeMode.ALL,
     val quickPicks: List<Track> = emptyList(),
     val recentTracks: List<Track> = emptyList(),
     val isLoadingHome: Boolean = true,
@@ -81,6 +83,7 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
     private val refreshCounter = AtomicInteger(0)
     @Volatile
     private var pendingUndoAction: (() -> Unit)? = null
+    private val modeFeedCache = ConcurrentHashMap<HomeMode, List<Track>>()
     private val curatedSeedCache = ConcurrentHashMap<String, Track>()
     @Volatile
     private var lastFeedPlayTimestamp: Long = 0L
@@ -95,7 +98,7 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
         app.playerController.connect()
         observeDatabase()
         observeActiveTrackForLyrics()
-        loadQuickPicks(forceRefresh = false, silent = false)
+        loadQuickPicks(mode = HomeMode.ALL, forceRefresh = false, silent = false)
     }
 
     private fun observeDatabase() {
@@ -153,7 +156,10 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
         val artistShifted = recentTopArtist != null && recentTopArtist != lastFeedDominantArtist
 
         if (transitionedFromColdStart || artistShifted || playsSinceLastFeed >= 2) {
-            loadQuickPicks(forceRefresh = false, silent = true, debounceMs = 900L)
+            val activeMode = _ui.value.selectedMode
+            modeFeedCache.remove(HomeMode.ALL)
+            modeFeedCache.remove(activeMode)
+            loadQuickPicks(mode = activeMode, forceRefresh = false, silent = true, debounceMs = 900L)
         }
     }
 
@@ -193,15 +199,34 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
         }
     }
 
+    fun selectMode(mode: HomeMode) {
+        if (_ui.value.selectedMode == mode && _ui.value.quickPicks.isNotEmpty()) return
+        app.playerController.setActiveListeningMode(mode.label)
+        val cached = modeFeedCache[mode]
+        if (!cached.isNullOrEmpty()) {
+            _ui.update { it.copy(selectedMode = mode, quickPicks = cached, isLoadingHome = false, homeError = null) }
+            return
+        }
+        _ui.update { it.copy(selectedMode = mode) }
+        loadQuickPicks(mode = mode, forceRefresh = false, silent = false)
+    }
+
     fun refreshHome() {
-        loadQuickPicks(forceRefresh = true, silent = false)
+        loadQuickPicks(mode = _ui.value.selectedMode, forceRefresh = true, silent = false)
     }
 
     private fun loadQuickPicks(
+        mode: HomeMode,
         forceRefresh: Boolean,
         silent: Boolean,
         debounceMs: Long = 0L,
     ) {
+        if (!forceRefresh && !silent) {
+            modeFeedCache[mode]?.takeIf { it.isNotEmpty() }?.let { cached ->
+                _ui.update { it.copy(quickPicks = cached, isLoadingHome = false, homeError = null) }
+                return
+            }
+        }
         homeJob?.cancel()
         homeJob = viewModelScope.launch {
             if (debounceMs > 0L) delay(debounceMs)
@@ -209,13 +234,15 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
                 _ui.update { it.copy(isLoadingHome = true, homeError = null) }
             }
 
-            val result = runCatching { buildPersonalizedQuickPicks(forceRefresh) }
+            val result = runCatching { buildPersonalizedQuickPicks(mode, forceRefresh) }
             val knownMap = withContext(Dispatchers.IO) { app.database.getAllKnownTracksMap() }
+            if (_ui.value.selectedMode != mode) return@launch
 
             result.fold(
                 onSuccess = { tracks ->
                     val merged = tracks.map { knownMap[it.id] ?: it }
                     if (merged.isNotEmpty()) {
+                        modeFeedCache[mode] = merged
                         _ui.update {
                             it.copy(quickPicks = merged, isLoadingHome = false, homeError = null)
                         }
@@ -246,7 +273,7 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
         }
     }
 
-    private suspend fun buildPersonalizedQuickPicks(forceRefresh: Boolean): List<Track> = withContext(Dispatchers.IO) {
+    private suspend fun buildPersonalizedQuickPicks(mode: HomeMode, forceRefresh: Boolean): List<Track> = withContext(Dispatchers.IO) {
         val knownMap = app.database.getAllKnownTracksMap()
         val playEvents = app.database.getRecentPlayEvents(120)
         val likedTracks = app.database.getLikedTracks()
@@ -258,18 +285,34 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
             knownTracks = knownMap,
             likedTracks = likedTracks,
             playlistTracks = playlistTracks,
+            mode = mode,
             seedRotation = rotation,
         )
 
         lastFeedPlayTimestamp = playEvents.firstOrNull()?.playedAt ?: lastFeedPlayTimestamp
         playsSinceLastFeed = 0
-        lastFeedDominantArtist = profile.dominantArtist
-        lastFeedHadHistory = profile.hasHistory
+        if (mode == HomeMode.ALL) {
+            lastFeedDominantArtist = profile.dominantArtist
+            lastFeedHadHistory = profile.hasHistory
+        }
 
-        // Gather up to 3 seeds: user history first; blend curated context seeds on cold-start or thin history
-        val activeSeeds = profile.seedTracks.toMutableList()
-        if (activeSeeds.size < 2) {
-            val needed = if (activeSeeds.isEmpty()) 3 else 1
+        // Gather up to 3 seeds:
+        // - In ALL mode: user history first; blend curated context seeds on cold-start or thin history.
+        // - In focused modes (coding, reading, workout, commute, relax, late): up to 2 user history seeds
+        //   from that mode + curated non-generic seeds for that mode's exact sonic feel.
+        val activeSeeds = if (mode == HomeMode.ALL) {
+            profile.seedTracks.toMutableList()
+        } else {
+            profile.seedTracks.take(2).toMutableList()
+        }
+        val targetSeedCount = 3
+        val needsCurated = if (mode == HomeMode.ALL) activeSeeds.size < 2 else activeSeeds.size < targetSeedCount
+        if (needsCurated) {
+            val needed = if (mode == HomeMode.ALL) {
+                if (activeSeeds.isEmpty()) 3 else 1
+            } else {
+                targetSeedCount - activeSeeds.size
+            }
             val curated = CuratedSeeds.forContext(profile.context, count = needed)
             val resolvedCurated = coroutineScope {
                 curated.map { seed ->

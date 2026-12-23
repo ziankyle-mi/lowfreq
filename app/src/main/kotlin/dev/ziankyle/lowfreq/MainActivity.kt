@@ -230,6 +230,7 @@ private fun LowfreqRoot(
                     0 -> HomeScreen(
                         uiState = uiState,
                         activeTrackId = playback.currentTrack?.id,
+                        onSelectMode = viewModel::selectMode,
                         onRefresh = viewModel::refreshHome,
                         onTogglePolarity = viewModel::togglePolarity,
                         onPlayTrack = viewModel::playTrack,

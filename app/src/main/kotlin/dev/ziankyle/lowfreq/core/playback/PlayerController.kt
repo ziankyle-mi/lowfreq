@@ -43,7 +43,13 @@ class PlayerController(
     private var positionJob: Job? = null
     private var prefetchJob: Job? = null
     private var lastAutoRetriedId: String? = null
+    @Volatile
+    private var activeListeningMode: String = "all"
     private val queueTracks = mutableListOf<Track>()
+
+    fun setActiveListeningMode(mode: String) {
+        activeListeningMode = mode
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -68,7 +74,7 @@ class PlayerController(
                 ?: database.getTrack(trackId)
                 ?: return
             scope.launch(Dispatchers.IO) {
-                database.markPlayed(track)
+                database.markPlayed(track, activeListeningMode)
             }
         }
 
@@ -151,7 +157,7 @@ class PlayerController(
             syncStateFromPlayer()
 
             launch(Dispatchers.IO) {
-                database.markPlayed(track)
+                database.markPlayed(track, activeListeningMode)
             }
         }
     }

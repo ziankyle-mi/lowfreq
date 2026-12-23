@@ -166,4 +166,44 @@ class RecommendationEngineTest {
             assertEquals(3, seeds.map { it.artist.lowercase() }.distinct().size)
         }
     }
+
+    @Test
+    fun focusedModesIsolateSeedsForCodingAndReading() {
+        val now = 1_750_000_000_000L
+        val codingTrack = track("cod_1", "Xtal", "Aphex Twin")
+        val workoutTrack = track("wrk_1", "DNA.", "Kendrick Lamar")
+        val readingTrack = track("rd_1", "Avril 14th", "Aphex Twin")
+        val known = mapOf(
+            codingTrack.id to codingTrack,
+            workoutTrack.id to workoutTrack,
+            readingTrack.id to readingTrack,
+        )
+        val events = listOf(
+            PlayEvent(workoutTrack.id, workoutTrack.artist, now - 10_000L, mode = HomeMode.WORKOUT.label),
+            PlayEvent(codingTrack.id, codingTrack.artist, now - 60_000L, mode = HomeMode.CODING.label),
+            PlayEvent(readingTrack.id, readingTrack.artist, now - 120_000L, mode = HomeMode.READING.label),
+        )
+
+        val codingProfile = RecommendationEngine.buildTasteProfile(
+            playEvents = events,
+            knownTracks = known,
+            likedTracks = emptyList(),
+            playlistTracks = emptyList(),
+            mode = HomeMode.CODING,
+            nowMs = now,
+        )
+        assertEquals(ListeningContext.CODING, codingProfile.context)
+        assertEquals(listOf(codingTrack), codingProfile.seedTracks)
+
+        val readingProfile = RecommendationEngine.buildTasteProfile(
+            playEvents = events,
+            knownTracks = known,
+            likedTracks = emptyList(),
+            playlistTracks = emptyList(),
+            mode = HomeMode.READING,
+            nowMs = now,
+        )
+        assertEquals(ListeningContext.READING, readingProfile.context)
+        assertEquals(listOf(readingTrack), readingProfile.seedTracks)
+    }
 }

@@ -169,6 +169,7 @@ strong::after {
   opacity: .7;
 }
 
+.download:is(:hover, :focus-visible) { text-decoration: none; }
 .download:is(:hover, :focus-visible)::after { opacity: 1; }
 .download:active { color: #d0cec7; }
 .download:focus-visible { outline-color: white; }
