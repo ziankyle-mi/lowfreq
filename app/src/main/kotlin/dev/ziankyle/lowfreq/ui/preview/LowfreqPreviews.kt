@@ -8,18 +8,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import dev.ziankyle.lowfreq.core.data.lyrics.LrcParser
+import dev.ziankyle.lowfreq.core.data.recommendation.RecentRecommendation
+import dev.ziankyle.lowfreq.core.model.AppTheme
 import dev.ziankyle.lowfreq.core.model.DownloadStatus
 import dev.ziankyle.lowfreq.core.model.LyricsData
 import dev.ziankyle.lowfreq.core.model.PlaybackUiState
 import dev.ziankyle.lowfreq.core.model.Playlist
 import dev.ziankyle.lowfreq.core.model.RepeatMode
-import dev.ziankyle.lowfreq.core.model.ThemePolarity
 import dev.ziankyle.lowfreq.core.model.Track
 import dev.ziankyle.lowfreq.ui.LowfreqUiState
 import dev.ziankyle.lowfreq.ui.home.HomeScreen
 import dev.ziankyle.lowfreq.ui.library.LibraryScreen
 import dev.ziankyle.lowfreq.ui.player.NowPlayingOverlay
 import dev.ziankyle.lowfreq.ui.search.SearchScreen
+import dev.ziankyle.lowfreq.ui.settings.SettingsScreen
 import dev.ziankyle.lowfreq.ui.theme.LowfreqTheme
 import dev.ziankyle.lowfreq.ui.theme.lowfreqColors
 
@@ -84,8 +86,26 @@ private val samplePlaylists = listOf(
 )
 
 private val sampleUiState = LowfreqUiState(
-    polarity = ThemePolarity.VOID,
+    theme = AppTheme.VOID,
     quickPicks = sampleTracks,
+    recentRecommendations = listOf(
+        RecentRecommendation(
+            track = Track(id = "rec_01", title = "The Dress", artist = "Dijon", durationMs = 185_000L),
+            reason = "shared vibe",
+            score = 3.2,
+        ),
+        RecentRecommendation(
+            track = Track(id = "rec_02", title = "Charcoal Baby", artist = "Blood Orange", durationMs = 242_000L),
+            reason = "like seigfried",
+            score = 2.7,
+        ),
+        RecentRecommendation(
+            track = Track(id = "rec_03", title = "Blood On Me", artist = "Sampha", durationMs = 248_000L),
+            reason = "shared vibe",
+            score = 2.4,
+        ),
+    ),
+    recentRecommendationLabel = "from Seigfried +2",
     recentTracks = sampleTracks,
     isLoadingHome = false,
     likedTracks = sampleTracks.filter { it.isLiked },
@@ -128,7 +148,7 @@ private val sampleLyrics = LyricsData(
 )
 @Composable
 fun HomeScreenVoidPreview() {
-    LowfreqTheme(polarity = ThemePolarity.VOID) {
+    LowfreqTheme(theme = AppTheme.VOID) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -156,7 +176,7 @@ fun HomeScreenVoidPreview() {
 )
 @Composable
 fun NowPlayingVoidPreview() {
-    LowfreqTheme(polarity = ThemePolarity.VOID) {
+    LowfreqTheme(theme = AppTheme.VOID) {
         NowPlayingOverlay(
             playback = samplePlayback,
             lyrics = sampleLyrics,
@@ -186,7 +206,7 @@ fun NowPlayingVoidPreview() {
 )
 @Composable
 fun NowPlayingPaperPreview() {
-    LowfreqTheme(polarity = ThemePolarity.PAPER) {
+    LowfreqTheme(theme = AppTheme.PAPER) {
         NowPlayingOverlay(
             playback = samplePlayback,
             lyrics = sampleLyrics,
@@ -216,7 +236,7 @@ fun NowPlayingPaperPreview() {
 )
 @Composable
 fun LibraryScreenVoidPreview() {
-    LowfreqTheme(polarity = ThemePolarity.VOID) {
+    LowfreqTheme(theme = AppTheme.VOID) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -243,7 +263,7 @@ fun LibraryScreenVoidPreview() {
 )
 @Composable
 fun SearchScreenVoidPreview() {
-    LowfreqTheme(polarity = ThemePolarity.VOID) {
+    LowfreqTheme(theme = AppTheme.VOID) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -258,6 +278,84 @@ fun SearchScreenVoidPreview() {
                 onQueryChange = {},
                 onSubmitSearch = {},
                 onDeleteHistory = {},
+                onPlayTrack = { _, _, _ -> },
+                onTrackMore = {},
+                contentBottomPadding = 80.dp,
+            )
+        }
+    }
+}
+
+@Preview(
+    name = "Settings — Kintsugi",
+    showBackground = true,
+    widthDp = 390,
+    heightDp = 844,
+)
+@Composable
+fun SettingsScreenKintsugiPreview() {
+    LowfreqTheme(theme = AppTheme.KINTSUGI) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(lowfreqColors.ground),
+        ) {
+            SettingsScreen(
+                uiState = sampleUiState.copy(theme = AppTheme.KINTSUGI),
+                onSelectTheme = {},
+                onToggleHaptics = {},
+                onClearSearchHistory = {},
+                contentBottomPadding = 80.dp,
+            )
+        }
+    }
+}
+
+@Preview(
+    name = "Settings — Shirayuki",
+    showBackground = true,
+    widthDp = 390,
+    heightDp = 844,
+)
+@Composable
+fun SettingsScreenShirayukiPreview() {
+    LowfreqTheme(theme = AppTheme.SHIRAYUKI) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(lowfreqColors.ground),
+        ) {
+            SettingsScreen(
+                uiState = sampleUiState.copy(theme = AppTheme.SHIRAYUKI),
+                onSelectTheme = {},
+                onToggleHaptics = {},
+                onClearSearchHistory = {},
+                contentBottomPadding = 80.dp,
+            )
+        }
+    }
+}
+
+@Preview(
+    name = "Home — Kuroshio",
+    showBackground = true,
+    widthDp = 390,
+    heightDp = 844,
+)
+@Composable
+fun HomeScreenKuroshioPreview() {
+    LowfreqTheme(theme = AppTheme.KUROSHIO) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(lowfreqColors.ground),
+        ) {
+            HomeScreen(
+                uiState = sampleUiState.copy(theme = AppTheme.KUROSHIO),
+                activeTrackId = "trk_02",
+                onSelectMode = {},
+                onRefresh = {},
+                onTogglePolarity = {},
                 onPlayTrack = { _, _, _ -> },
                 onTrackMore = {},
                 contentBottomPadding = 80.dp,

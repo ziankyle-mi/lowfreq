@@ -18,6 +18,7 @@ Thumbs.db
 .agents/
 .env*
 *.apk
+!docs/lowfreq.apk
 *.aab
 *.jks
 *.keystore

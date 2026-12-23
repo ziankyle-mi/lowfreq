@@ -19,7 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import dev.ziankyle.lowfreq.core.model.ThemePolarity
+import dev.ziankyle.lowfreq.core.model.AppTheme
 
 val LocalLowfreqColors = staticCompositionLocalOf { VoidPalette }
 val LocalReducedMotion = staticCompositionLocalOf { false }
@@ -70,14 +70,11 @@ private fun animateToken(target: Color, reducedMotion: Boolean, label: String): 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LowfreqTheme(
-    polarity: ThemePolarity = ThemePolarity.VOID,
+    theme: AppTheme = AppTheme.VOID,
     content: @Composable () -> Unit,
 ) {
     val reducedMotion = rememberReducedMotion()
-    val target = when (polarity) {
-        ThemePolarity.VOID -> VoidPalette
-        ThemePolarity.PAPER -> PaperPalette
-    }
+    val target = paletteFor(theme)
 
     val colors = LowfreqColors(
         ground = animateToken(target.ground, reducedMotion, "ground"),
@@ -92,6 +89,8 @@ fun LowfreqTheme(
         accent = animateToken(target.accent, reducedMotion, "accent"),
         accentSoft = animateToken(target.accentSoft, reducedMotion, "accentSoft"),
         isDark = target.isDark,
+        specimenStops = target.specimenStops,
+        shadeHexes = target.shadeHexes,
     )
 
     val m3Scheme = if (colors.isDark) {

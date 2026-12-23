@@ -62,9 +62,10 @@ val LocalTactile = staticCompositionLocalOf<TactileEngine?> { null }
 @Composable
 fun ProvideTactileEngine(
     @Suppress("UNUSED_PARAMETER") isMusicPlaying: () -> Boolean,
+    enabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val view = LocalView.current
     val engine = remember(view) { TactileEngine(view) }
-    CompositionLocalProvider(LocalTactile provides engine, content = content)
+    CompositionLocalProvider(LocalTactile provides if (enabled) engine else null, content = content)
 }

@@ -81,6 +81,95 @@ enum class ThemePolarity {
     PAPER,
 }
 
+enum class AppTheme(
+    val displayName: String,
+    val subtitle: String,
+    val kanji: String? = null,
+    val isDark: Boolean,
+    val isJapaneseSet: Boolean = false,
+) {
+    VOID(
+        displayName = "void",
+        subtitle = "obsidian",
+        isDark = true,
+    ),
+    PAPER(
+        displayName = "paper",
+        subtitle = "archival",
+        isDark = false,
+    ),
+    SHINONOME(
+        displayName = "shinonome",
+        subtitle = "daybreak",
+        kanji = "東雲",
+        isDark = true,
+        isJapaneseSet = true,
+    ),
+    TOKIWA(
+        displayName = "tokiwa",
+        subtitle = "evergreen",
+        kanji = "常磐",
+        isDark = true,
+        isJapaneseSet = true,
+    ),
+    BOTAN(
+        displayName = "botan",
+        subtitle = "tree peony",
+        kanji = "牡丹",
+        isDark = true,
+        isJapaneseSet = true,
+    ),
+    SHIRAYUKI(
+        displayName = "shirayuki",
+        subtitle = "fresh snow",
+        kanji = "白雪",
+        isDark = false,
+        isJapaneseSet = true,
+    ),
+    HOTARU(
+        displayName = "hotaru",
+        subtitle = "firefly",
+        kanji = "蛍",
+        isDark = true,
+        isJapaneseSet = true,
+    ),
+    SUMIRE(
+        displayName = "sumire",
+        subtitle = "violet",
+        kanji = "菫",
+        isDark = false,
+        isJapaneseSet = true,
+    ),
+    MOMIJI(
+        displayName = "momiji",
+        subtitle = "autumn maple",
+        kanji = "紅葉",
+        isDark = true,
+        isJapaneseSet = true,
+    ),
+    KUROSHIO(
+        displayName = "kuroshio",
+        subtitle = "black current",
+        kanji = "黒潮",
+        isDark = true,
+        isJapaneseSet = true,
+    ),
+    TOKI(
+        displayName = "toki",
+        subtitle = "crested ibis",
+        kanji = "朱鷺",
+        isDark = false,
+        isJapaneseSet = true,
+    ),
+    KINTSUGI(
+        displayName = "kintsugi",
+        subtitle = "gold repair",
+        kanji = "金継ぎ",
+        isDark = true,
+        isJapaneseSet = true,
+    ),
+}
+
 enum class RepeatMode {
     OFF,
     ALL,

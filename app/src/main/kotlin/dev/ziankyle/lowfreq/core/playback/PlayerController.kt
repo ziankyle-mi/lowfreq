@@ -45,37 +45,99 @@ class PlayerController(
     private var lastAutoRetriedId: String? = null
     @Volatile
     private var activeListeningMode: String = "all"
+    @Volatile
+    private var activeEventId: Long = -1L
+    @Volatile
+    private var activeEventTrackId: String? = null
+    @Volatile
+    private var activeEventDurationMs: Long = 0L
+    @Volatile
+    private var activePlaySegmentStartMs: Long = 0L
+    @Volatile
+    private var activeAccumulatedListenMs: Long = 0L
     private val queueTracks = mutableListOf<Track>()
 
     fun setActiveListeningMode(mode: String) {
         activeListeningMode = mode
     }
 
+    private fun pauseListenAccumulation() {
+        val started = activePlaySegmentStartMs
+        if (started > 0L) {
+            activeAccumulatedListenMs += (System.currentTimeMillis() - started).coerceAtLeast(0L)
+            activePlaySegmentStartMs = 0L
+        }
+    }
+
+    private fun flushActivePlayEngagement(leftTrackExplicitly: Boolean) {
+        pauseListenAccumulation()
+        val eventId = activeEventId
+        val listened = activeAccumulatedListenMs
+        val duration = activeEventDurationMs
+        if (eventId <= 0L) return
+        val skipped = leftTrackExplicitly &&
+            duration >= 60_000L &&
+            listened in 1L..19_999L &&
+            (listened.toDouble() / duration.toDouble()) < 0.25
+        scope.launch(Dispatchers.IO) {
+            database.updatePlayEventEngagement(
+                eventId = eventId,
+                listenMs = listened,
+                durationMs = duration,
+                skipped = skipped,
+            )
+        }
+    }
+
+    private fun beginTrackedPlay(track: Track) {
+        activeEventTrackId = track.id
+        activeEventDurationMs = track.durationMs
+        activeAccumulatedListenMs = 0L
+        activePlaySegmentStartMs = System.currentTimeMillis()
+        scope.launch(Dispatchers.IO) {
+            val id = database.markPlayed(track, activeListeningMode)
+            if (activeEventTrackId == track.id) {
+                activeEventId = id
+            }
+        }
+    }
+
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             syncStateFromPlayer()
             if (isPlaying) {
+                if (activePlaySegmentStartMs == 0L && activeEventTrackId != null) {
+                    activePlaySegmentStartMs = System.currentTimeMillis()
+                }
                 startPositionTicker()
                 prefetchNextTrack()
             } else {
+                pauseListenAccumulation()
                 stopPositionTicker()
             }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             syncStateFromPlayer()
+            if (playbackState == Player.STATE_ENDED) {
+                flushActivePlayEngagement(leftTrackExplicitly = false)
+            }
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val leftBySkip = reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK
+            val incomingId = mediaItem?.mediaId
+            if (activeEventTrackId != null && activeEventTrackId != incomingId) {
+                flushActivePlayEngagement(leftTrackExplicitly = leftBySkip)
+            }
             syncStateFromPlayer()
             prefetchNextTrack()
-            val trackId = mediaItem?.mediaId ?: return
+            val trackId = incomingId ?: return
+            if (trackId == activeEventTrackId) return
             val track = queueTracks.firstOrNull { it.id == trackId }
                 ?: database.getTrack(trackId)
                 ?: return
-            scope.launch(Dispatchers.IO) {
-                database.markPlayed(track, activeListeningMode)
-            }
+            beginTrackedPlay(track)
         }
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
@@ -151,14 +213,15 @@ class PlayerController(
             val mediaItems = safeQueue.map { it.toMediaItem() }
             _state.update { it.copy(sourceLabel = sourceLabel, errorMessage = null) }
 
+            if (activeEventTrackId != null && activeEventTrackId != track.id) {
+                flushActivePlayEngagement(leftTrackExplicitly = true)
+            }
+            beginTrackedPlay(track)
+
             c.setMediaItems(mediaItems, startIndex, 0L)
             c.prepare()
             c.play()
             syncStateFromPlayer()
-
-            launch(Dispatchers.IO) {
-                database.markPlayed(track, activeListeningMode)
-            }
         }
     }
 
@@ -294,6 +357,9 @@ class PlayerController(
             ?: currentId?.let { database.getTrack(it) }
 
         val duration = c.duration.takeIf { it > 0L } ?: activeTrack?.durationMs ?: 0L
+        if (duration > 0L && activeTrack?.id == activeEventTrackId && activeEventDurationMs <= 0L) {
+            activeEventDurationMs = duration
+        }
         val repeat = when (c.repeatMode) {
             Player.REPEAT_MODE_ALL -> RepeatMode.ALL
             Player.REPEAT_MODE_ONE -> RepeatMode.ONE

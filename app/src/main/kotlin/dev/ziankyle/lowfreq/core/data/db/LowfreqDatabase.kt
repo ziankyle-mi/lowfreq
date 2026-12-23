@@ -6,6 +6,7 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import dev.ziankyle.lowfreq.core.data.recommendation.PlayEvent
+import dev.ziankyle.lowfreq.core.model.AppTheme
 import dev.ziankyle.lowfreq.core.model.DownloadStatus
 import dev.ziankyle.lowfreq.core.model.Playlist
 import dev.ziankyle.lowfreq.core.model.ThemePolarity
@@ -111,6 +112,9 @@ class LowfreqDatabase(context: Context) : SQLiteOpenHelper(
                 artist TEXT NOT NULL,
                 played_at INTEGER NOT NULL,
                 mode TEXT NOT NULL DEFAULT 'all',
+                listen_ms INTEGER NOT NULL DEFAULT 0,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                skipped INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE
             )
             """.trimIndent(),
@@ -132,6 +136,9 @@ class LowfreqDatabase(context: Context) : SQLiteOpenHelper(
                     artist TEXT NOT NULL,
                     played_at INTEGER NOT NULL,
                     mode TEXT NOT NULL DEFAULT 'all',
+                    listen_ms INTEGER NOT NULL DEFAULT 0,
+                    duration_ms INTEGER NOT NULL DEFAULT 0,
+                    skipped INTEGER NOT NULL DEFAULT 0,
                     FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE
                 )
                 """.trimIndent(),
@@ -147,8 +154,15 @@ class LowfreqDatabase(context: Context) : SQLiteOpenHelper(
                 LIMIT $MAX_PLAY_EVENTS
                 """.trimIndent(),
             )
-        } else if (oldVersion < 3) {
+            return
+        }
+        if (oldVersion < 3) {
             db.execSQL("ALTER TABLE play_events ADD COLUMN mode TEXT NOT NULL DEFAULT 'all'")
+        }
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE play_events ADD COLUMN listen_ms INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE play_events ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE play_events ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0")
         }
     }
 
@@ -187,7 +201,7 @@ class LowfreqDatabase(context: Context) : SQLiteOpenHelper(
         }
     }
 
-    fun markPlayed(track: Track, mode: String = "all") {
+    fun markPlayed(track: Track, mode: String = "all"): Long {
         val now = System.currentTimeMillis()
         upsertTrack(track)
         val db = writableDatabase
@@ -201,8 +215,11 @@ class LowfreqDatabase(context: Context) : SQLiteOpenHelper(
             put("artist", track.artist)
             put("played_at", now)
             put("mode", mode)
+            put("listen_ms", 0L)
+            put("duration_ms", track.durationMs)
+            put("skipped", 0)
         }
-        db.insert("play_events", null, eventCv)
+        val eventId = db.insert("play_events", null, eventCv)
         db.execSQL(
             """
             DELETE FROM play_events
@@ -212,12 +229,29 @@ class LowfreqDatabase(context: Context) : SQLiteOpenHelper(
             """.trimIndent(),
         )
         notifyChanged()
+        return eventId
+    }
+
+    fun updatePlayEventEngagement(
+        eventId: Long,
+        listenMs: Long,
+        durationMs: Long,
+        skipped: Boolean,
+    ) {
+        if (eventId <= 0L) return
+        val cv = ContentValues().apply {
+            put("listen_ms", listenMs.coerceAtLeast(0L))
+            if (durationMs > 0L) put("duration_ms", durationMs)
+            put("skipped", if (skipped) 1 else 0)
+        }
+        writableDatabase.update("play_events", cv, "id = ?", arrayOf(eventId.toString()))
+        notifyChanged()
     }
 
     fun getRecentPlayEvents(limit: Int = 120): List<PlayEvent> {
         val events = mutableListOf<PlayEvent>()
         readableDatabase.rawQuery(
-            "SELECT track_id, artist, played_at, mode FROM play_events ORDER BY played_at DESC LIMIT ?",
+            "SELECT track_id, artist, played_at, mode, listen_ms, duration_ms, skipped FROM play_events ORDER BY played_at DESC LIMIT ?",
             arrayOf(limit.toString()),
         ).use { c ->
             while (c.moveToNext()) {
@@ -226,6 +260,9 @@ class LowfreqDatabase(context: Context) : SQLiteOpenHelper(
                     artist = c.getString(1),
                     playedAt = c.getLong(2),
                     mode = c.getString(3),
+                    listenMs = c.getLong(4),
+                    durationMs = c.getLong(5),
+                    skipped = c.getInt(6) == 1,
                 )
             }
         }
@@ -496,33 +533,78 @@ class LowfreqDatabase(context: Context) : SQLiteOpenHelper(
         notifyChanged()
     }
 
+    fun clearSearchHistory() {
+        writableDatabase.delete("search_history", null, null)
+        notifyChanged()
+    }
+
     // --- Preferences ---
 
-    fun getPolarity(): ThemePolarity {
+    private fun getPref(key: String): String? {
         readableDatabase.rawQuery(
-            "SELECT pref_value FROM prefs WHERE pref_key = 'polarity'",
-            emptyArray(),
+            "SELECT pref_value FROM prefs WHERE pref_key = ?",
+            arrayOf(key),
         ).use { c ->
-            if (c.moveToFirst()) {
-                return runCatching { ThemePolarity.valueOf(c.getString(0)) }
-                    .getOrDefault(ThemePolarity.VOID)
-            }
+            return if (c.moveToFirst()) c.getString(0) else null
+        }
+    }
+
+    private fun setPref(key: String, value: String, notify: Boolean = true) {
+        val cv = ContentValues().apply {
+            put("pref_key", key)
+            put("pref_value", value)
+        }
+        writableDatabase.insertWithOnConflict("prefs", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        if (notify) notifyChanged()
+    }
+
+    fun getTheme(): AppTheme {
+        val saved = getPref("theme")
+        if (saved != null) {
+            return runCatching { AppTheme.valueOf(saved) }.getOrDefault(AppTheme.VOID)
+        }
+        return when (getPolarity()) {
+            ThemePolarity.PAPER -> AppTheme.PAPER
+            ThemePolarity.VOID -> AppTheme.VOID
+        }
+    }
+
+    fun setTheme(theme: AppTheme) {
+        setPref("theme", theme.name, notify = false)
+        setPref(if (theme.isDark) "last_dark_theme" else "last_light_theme", theme.name, notify = false)
+        setPref("polarity", if (theme.isDark) ThemePolarity.VOID.name else ThemePolarity.PAPER.name, notify = true)
+    }
+
+    fun getLastThemeForPolarity(isDark: Boolean): AppTheme {
+        val key = if (isDark) "last_dark_theme" else "last_light_theme"
+        val fallback = if (isDark) AppTheme.VOID else AppTheme.PAPER
+        val saved = getPref(key) ?: return fallback
+        return runCatching { AppTheme.valueOf(saved) }
+            .getOrDefault(fallback)
+            .takeIf { it.isDark == isDark } ?: fallback
+    }
+
+    fun isHapticsEnabled(): Boolean = getPref("haptics_enabled")?.toBooleanStrictOrNull() ?: true
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        setPref("haptics_enabled", enabled.toString(), notify = true)
+    }
+
+    fun getPolarity(): ThemePolarity {
+        val saved = getPref("polarity")
+        if (saved != null) {
+            return runCatching { ThemePolarity.valueOf(saved) }.getOrDefault(ThemePolarity.VOID)
         }
         return ThemePolarity.VOID
     }
 
     fun setPolarity(polarity: ThemePolarity) {
-        val cv = ContentValues().apply {
-            put("pref_key", "polarity")
-            put("pref_value", polarity.name)
-        }
-        writableDatabase.insertWithOnConflict("prefs", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-        notifyChanged()
+        setTheme(if (polarity == ThemePolarity.PAPER) AppTheme.PAPER else AppTheme.VOID)
     }
 
     companion object {
         private const val DB_NAME = "lowfreq.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
         private const val MAX_PLAY_EVENTS = 250
     }
 }

@@ -511,4 +511,55 @@ object LowfreqIcons {
             }
         }
     }
+
+    val Sliders: ImageVector by lazy {
+        strokeIcon("Sliders") {
+            path(
+                stroke = strokeColor,
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                // Top track + left detent
+                moveTo(4f, 6.5f)
+                horizontalLineTo(7.2f)
+                moveTo(11.8f, 6.5f)
+                horizontalLineTo(20f)
+                moveTo(9.5f, 4.3f)
+                arcToRelative(2.2f, 2.2f, 0f, true, false, 0f, 4.4f)
+                arcToRelative(2.2f, 2.2f, 0f, true, false, 0f, -4.4f)
+                // Middle track + right detent
+                moveTo(4f, 12f)
+                horizontalLineTo(12.2f)
+                moveTo(16.8f, 12f)
+                horizontalLineTo(20f)
+                moveTo(14.5f, 9.8f)
+                arcToRelative(2.2f, 2.2f, 0f, true, false, 0f, 4.4f)
+                arcToRelative(2.2f, 2.2f, 0f, true, false, 0f, -4.4f)
+                // Bottom track + center-left detent
+                moveTo(4f, 17.5f)
+                horizontalLineTo(8.7f)
+                moveTo(13.3f, 17.5f)
+                horizontalLineTo(20f)
+                moveTo(11f, 15.3f)
+                arcToRelative(2.2f, 2.2f, 0f, true, false, 0f, 4.4f)
+                arcToRelative(2.2f, 2.2f, 0f, true, false, 0f, -4.4f)
+            }
+        }
+    }
+
+    val Check: ImageVector by lazy {
+        strokeIcon("Check") {
+            path(
+                stroke = strokeColor,
+                strokeLineWidth = 1.8f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(5.5f, 12.5f)
+                lineTo(10f, 17f)
+                lineTo(18.5f, 7.5f)
+            }
+        }
+    }
 }

@@ -8,11 +8,12 @@ import dev.ziankyle.lowfreq.LowfreqApp
 import dev.ziankyle.lowfreq.core.data.recommendation.CuratedSeeds
 import dev.ziankyle.lowfreq.core.data.recommendation.HomeMode
 import dev.ziankyle.lowfreq.core.data.recommendation.PlayEvent
+import dev.ziankyle.lowfreq.core.data.recommendation.RecentRecommendation
 import dev.ziankyle.lowfreq.core.data.recommendation.RecommendationEngine
+import dev.ziankyle.lowfreq.core.model.AppTheme
 import dev.ziankyle.lowfreq.core.model.LyricsData
 import dev.ziankyle.lowfreq.core.model.PlaybackUiState
 import dev.ziankyle.lowfreq.core.model.Playlist
-import dev.ziankyle.lowfreq.core.model.ThemePolarity
 import dev.ziankyle.lowfreq.core.model.Track
 import dev.ziankyle.lowfreq.core.security.SecurityGuard
 import kotlinx.coroutines.Dispatchers
@@ -42,9 +43,12 @@ data class AppSnackbarState(
 
 @Immutable
 data class LowfreqUiState(
-    val polarity: ThemePolarity = ThemePolarity.VOID,
+    val theme: AppTheme = AppTheme.VOID,
+    val hapticsEnabled: Boolean = true,
     val selectedMode: HomeMode = HomeMode.ALL,
     val quickPicks: List<Track> = emptyList(),
+    val recentRecommendations: List<RecentRecommendation> = emptyList(),
+    val recentRecommendationLabel: String = "",
     val recentTracks: List<Track> = emptyList(),
     val isLoadingHome: Boolean = true,
     val homeError: String? = null,
@@ -77,6 +81,7 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
     private var searchJob: Job? = null
     private val searchSeq = AtomicLong(0L)
     private var homeJob: Job? = null
+    private var recentRecsJob: Job? = null
     private var lyricsJob: Job? = null
     private var noticeJob: Job? = null
     private val snackbarSeq = AtomicLong(0L)
@@ -85,8 +90,11 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
     private var pendingUndoAction: (() -> Unit)? = null
     private val modeFeedCache = ConcurrentHashMap<HomeMode, List<Track>>()
     private val curatedSeedCache = ConcurrentHashMap<String, Track>()
+    private val relatedRadioCache = ConcurrentHashMap<String, List<Track>>()
     @Volatile
     private var lastFeedPlayTimestamp: Long = 0L
+    @Volatile
+    private var lastRecentRecsPlayTimestamp: Long = 0L
     @Volatile
     private var playsSinceLastFeed: Int = 0
     @Volatile
@@ -99,6 +107,7 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
         observeDatabase()
         observeActiveTrackForLyrics()
         loadQuickPicks(mode = HomeMode.ALL, forceRefresh = false, silent = false)
+        loadRecentRecommendations(forceRefresh = false, debounceMs = 150L)
     }
 
     private fun observeDatabase() {
@@ -111,14 +120,16 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
                 val downloaded = app.database.getDownloadedTracks()
                 val bytes = app.database.getTotalDownloadedBytes()
                 val playlists = app.database.getPlaylists()
-                val polarity = app.database.getPolarity()
+                val theme = app.database.getTheme()
+                val hapticsEnabled = app.database.isHapticsEnabled()
                 val history = app.database.getSearchHistory(10)
                 val openId = _ui.value.openPlaylistId
                 val openTracks = openId?.let { app.database.getPlaylistTracks(it) }.orEmpty()
 
                 _ui.update { state ->
                     state.copy(
-                        polarity = polarity,
+                        theme = theme,
+                        hapticsEnabled = hapticsEnabled,
                         recentTracks = recent,
                         likedTracks = liked,
                         downloadedTracks = downloaded,
@@ -127,14 +138,24 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
                         searchHistory = history,
                         openPlaylistTracks = openTracks,
                         quickPicks = state.quickPicks.map { knownMap[it.id] ?: it },
+                        recentRecommendations = state.recentRecommendations.map { rec ->
+                            rec.copy(track = knownMap[rec.track.id] ?: rec.track)
+                        },
                         searchResults = state.searchResults.map { knownMap[it.id] ?: it },
                         actionSheetTrack = state.actionSheetTrack?.let { knownMap[it.id] ?: it },
                     )
                 }
 
                 maybeRefreshQuickPicksForNewPlays(playEvents)
+                maybeRefreshRecentRecommendations(playEvents)
             }
         }
+    }
+
+    private fun maybeRefreshRecentRecommendations(playEvents: List<PlayEvent>) {
+        val latestPositiveTs = playEvents.firstOrNull { !it.isNegativeSignal }?.playedAt ?: return
+        if (latestPositiveTs <= lastRecentRecsPlayTimestamp && _ui.value.recentRecommendations.isNotEmpty()) return
+        loadRecentRecommendations(forceRefresh = false, debounceMs = 650L)
     }
 
     private fun maybeRefreshQuickPicksForNewPlays(playEvents: List<PlayEvent>) {
@@ -187,16 +208,44 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
         }
     }
 
-    fun togglePolarity() {
-        val next = if (_ui.value.polarity == ThemePolarity.VOID) {
-            ThemePolarity.PAPER
-        } else {
-            ThemePolarity.VOID
-        }
-        _ui.update { it.copy(polarity = next) }
+    fun selectTheme(theme: AppTheme) {
+        if (_ui.value.theme == theme) return
+        _ui.update { it.copy(theme = theme) }
         viewModelScope.launch(Dispatchers.IO) {
-            app.database.setPolarity(next)
+            app.database.setTheme(theme)
         }
+    }
+
+    fun togglePolarity() {
+        val wantDark = !_ui.value.theme.isDark
+        viewModelScope.launch(Dispatchers.IO) {
+            val target = app.database.getLastThemeForPolarity(isDark = wantDark)
+            _ui.update { it.copy(theme = target) }
+            app.database.setTheme(target)
+        }
+    }
+
+    fun toggleHaptics() {
+        val next = !_ui.value.hapticsEnabled
+        _ui.update { it.copy(hapticsEnabled = next) }
+        viewModelScope.launch(Dispatchers.IO) {
+            app.database.setHapticsEnabled(next)
+        }
+    }
+
+    fun clearSearchHistory() {
+        val previous = _ui.value.searchHistory
+        if (previous.isEmpty()) return
+        launchIO { app.database.clearSearchHistory() }
+        showSnackbar(
+            message = "cleared search history",
+            actionLabel = "undo",
+            onAction = {
+                launchIO {
+                    previous.asReversed().forEach { app.database.addSearchQuery(it) }
+                }
+            },
+        )
     }
 
     fun selectMode(mode: HomeMode) {
@@ -213,6 +262,106 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
 
     fun refreshHome() {
         loadQuickPicks(mode = _ui.value.selectedMode, forceRefresh = true, silent = false)
+        loadRecentRecommendations(forceRefresh = true, debounceMs = 0L)
+    }
+
+    private fun loadRecentRecommendations(
+        forceRefresh: Boolean,
+        debounceMs: Long = 0L,
+    ) {
+        recentRecsJob?.cancel()
+        recentRecsJob = viewModelScope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
+            val result = runCatching { buildRecentBasedRecommendations(forceRefresh) }
+            val knownMap = withContext(Dispatchers.IO) { app.database.getAllKnownTracksMap() }
+            result.onSuccess { (label, recs) ->
+                if (recs.isNotEmpty()) {
+                    val merged = recs.map { rec -> rec.copy(track = knownMap[rec.track.id] ?: rec.track) }
+                    _ui.update {
+                        it.copy(
+                            recentRecommendations = merged,
+                            recentRecommendationLabel = label,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchRelatedCached(track: Track, bypassCache: Boolean = false): List<Track> {
+        if (!bypassCache) {
+            relatedRadioCache[track.id]?.takeIf { it.isNotEmpty() }?.let { return it }
+        }
+        val related = runCatching { app.streamResolver.getRelatedTracks(track.id) }
+            .getOrDefault(emptyList())
+        val resolved = if (related.isNotEmpty()) {
+            related
+        } else {
+            runCatching { app.streamResolver.searchMusic(track.artist) }
+                .getOrDefault(emptyList())
+        }
+        if (resolved.isNotEmpty()) {
+            if (relatedRadioCache.size > 48) {
+                relatedRadioCache.clear()
+            }
+            relatedRadioCache[track.id] = resolved
+        }
+        return resolved
+    }
+
+    private suspend fun buildRecentBasedRecommendations(
+        forceRefresh: Boolean,
+    ): Pair<String, List<RecentRecommendation>> = withContext(Dispatchers.IO) {
+        val knownMap = app.database.getAllKnownTracksMap()
+        val playEvents = app.database.getRecentPlayEvents(120)
+        val likedTracks = app.database.getLikedTracks()
+
+        val latestPositiveTs = playEvents.firstOrNull { !it.isNegativeSignal }?.playedAt ?: 0L
+        if (latestPositiveTs > 0L) {
+            lastRecentRecsPlayTimestamp = latestPositiveTs
+        }
+
+        val rotation = if (forceRefresh) refreshCounter.get() else 0
+        val plan = RecommendationEngine.buildRecentRecommendationPlan(
+            playEvents = playEvents,
+            knownTracks = knownMap,
+            likedTracks = likedTracks,
+            maxAnchors = 4,
+            rotation = rotation,
+        )
+        if (!plan.hasAnchors) return@withContext "" to emptyList()
+
+        val anchorBuckets = coroutineScope {
+            plan.anchors.map { anchor ->
+                async {
+                    val tracks = fetchRelatedCached(anchor.track, bypassCache = forceRefresh)
+                    anchor to tracks
+                }
+            }.awaitAll().filter { it.second.isNotEmpty() }
+        }
+
+        val excludeIds = _ui.value.quickPicks.map { it.id }.toSet()
+        val ranked = RecommendationEngine.rankRecentRecommendations(
+            anchorBuckets = anchorBuckets,
+            plan = plan,
+            excludeTrackIds = excludeIds,
+            limit = RecommendationEngine.TARGET_RECENT_RECOMMENDATIONS,
+            randomJitter = if (forceRefresh) 0.35 else 0.0,
+        )
+
+        if (ranked.isNotEmpty()) {
+            return@withContext plan.anchorSummary to ranked
+        }
+
+        // Fallback if excluding Quick Picks left too few candidates: allow overlap with Quick Picks
+        val relaxed = RecommendationEngine.rankRecentRecommendations(
+            anchorBuckets = anchorBuckets,
+            plan = plan,
+            excludeTrackIds = emptySet(),
+            limit = RecommendationEngine.TARGET_RECENT_RECOMMENDATIONS,
+            randomJitter = if (forceRefresh) 0.35 else 0.0,
+        )
+        plan.anchorSummary to relaxed
     }
 
     private fun loadQuickPicks(
@@ -328,20 +477,10 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
 
         if (activeSeeds.isEmpty()) return@withContext emptyList()
 
-        // Fetch RDAMVM Song Radio for all active seeds in parallel
+        // Fetch RDAMVM Song Radio for all active seeds in parallel (sharing in-session radio cache)
         val radioBuckets = coroutineScope {
             activeSeeds.map { seed ->
-                async {
-                    val related = runCatching { app.streamResolver.getRelatedTracks(seed.id) }
-                        .getOrDefault(emptyList())
-                    if (related.isNotEmpty()) {
-                        related
-                    } else {
-                        // Resilient fallback if YouTube next/radio returns empty
-                        runCatching { app.streamResolver.searchMusic(seed.artist) }
-                            .getOrDefault(emptyList())
-                    }
-                }
+                async { fetchRelatedCached(seed, bypassCache = forceRefresh) }
             }.awaitAll()
         }
 

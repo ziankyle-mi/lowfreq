@@ -72,7 +72,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.ziankyle.lowfreq.core.feedback.LocalTactile
 import dev.ziankyle.lowfreq.core.feedback.ProvideTactileEngine
-import dev.ziankyle.lowfreq.core.model.ThemePolarity
 import dev.ziankyle.lowfreq.ui.AppSnackbarState
 import dev.ziankyle.lowfreq.ui.LowfreqViewModel
 import dev.ziankyle.lowfreq.ui.components.AddToPlaylistSheet
@@ -87,6 +86,7 @@ import dev.ziankyle.lowfreq.ui.player.MiniPlayerBar
 import dev.ziankyle.lowfreq.ui.player.NowPlayingOverlay
 import dev.ziankyle.lowfreq.ui.playlist.PlaylistDetailScreen
 import dev.ziankyle.lowfreq.ui.search.SearchScreen
+import dev.ziankyle.lowfreq.ui.settings.SettingsScreen
 import dev.ziankyle.lowfreq.ui.theme.LocalReducedMotion
 import dev.ziankyle.lowfreq.ui.theme.LowfreqMotion
 import dev.ziankyle.lowfreq.ui.theme.LowfreqTheme
@@ -111,8 +111,8 @@ class MainActivity : ComponentActivity() {
             val uiState by viewModel.ui.collectAsStateWithLifecycle()
             val playback by viewModel.playback.collectAsStateWithLifecycle()
 
-            LaunchedEffect(uiState.polarity) {
-                val style = if (uiState.polarity == ThemePolarity.VOID) {
+            LaunchedEffect(uiState.theme.isDark) {
+                val style = if (uiState.theme.isDark) {
                     SystemBarStyle.dark(Color.TRANSPARENT)
                 } else {
                     SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
@@ -120,8 +120,11 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
 
-            LowfreqTheme(polarity = uiState.polarity) {
-                ProvideTactileEngine(isMusicPlaying = { playback.isPlaying }) {
+            LowfreqTheme(theme = uiState.theme) {
+                ProvideTactileEngine(
+                    isMusicPlaying = { playback.isPlaying },
+                    enabled = uiState.hapticsEnabled,
+                ) {
                     LowfreqRoot(
                         viewModel = viewModel,
                         uiState = uiState,
@@ -155,6 +158,7 @@ private fun LowfreqRoot(
     val reducedMotion = LocalReducedMotion.current
     val scope = rememberCoroutineScope()
     val homeListState = rememberLazyListState()
+    val settingsListState = rememberLazyListState()
     var activeTab by rememberSaveable { mutableIntStateOf(0) }
     var playerExpanded by rememberSaveable { mutableStateOf(false) }
     var showLaunchIntro by rememberSaveable { mutableStateOf(true) }
@@ -258,6 +262,15 @@ private fun LowfreqRoot(
                         onPlayTrack = viewModel::playTrack,
                         onTrackMore = viewModel::openTrackActions,
                         contentBottomPadding = bottomClearance,
+                    )
+
+                    3 -> SettingsScreen(
+                        uiState = uiState,
+                        onSelectTheme = viewModel::selectTheme,
+                        onToggleHaptics = viewModel::toggleHaptics,
+                        onClearSearchHistory = viewModel::clearSearchHistory,
+                        contentBottomPadding = bottomClearance,
+                        listState = settingsListState,
                     )
                 }
             }
@@ -382,6 +395,26 @@ private fun LowfreqRoot(
                         onClick = {
                             viewModel.openPlaylist(null)
                             activeTab = 2
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    BottomNavItem(
+                        icon = LowfreqIcons.Sliders,
+                        label = "settings",
+                        selected = activeTab == 3 && openPlaylist == null,
+                        onClick = {
+                            if (activeTab == 3 && openPlaylist == null) {
+                                scope.launch {
+                                    if (reducedMotion) {
+                                        settingsListState.scrollToItem(0)
+                                    } else {
+                                        settingsListState.animateScrollToItem(0)
+                                    }
+                                }
+                            } else {
+                                viewModel.openPlaylist(null)
+                                activeTab = 3
+                            }
                         },
                         modifier = Modifier.weight(1f),
                     )

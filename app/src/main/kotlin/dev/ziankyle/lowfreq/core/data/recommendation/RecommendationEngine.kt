@@ -68,7 +68,55 @@ data class PlayEvent(
     val artist: String,
     val playedAt: Long,
     val mode: String = HomeMode.ALL.label,
+    val listenMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val skipped: Boolean = false,
+) {
+    val completionRatio: Double
+        get() = if (durationMs > 0L) {
+            (listenMs.toDouble() / durationMs.toDouble()).coerceIn(0.0, 1.0)
+        } else {
+            0.0
+        }
+
+    /** Engagement multiplier: penalizes early skips and rewards deep/full listens. */
+    val engagementMultiplier: Double
+        get() = when {
+            skipped -> -0.65
+            durationMs > 0L && completionRatio >= 0.75 -> 1.45
+            listenMs >= 120_000L -> 1.35
+            durationMs > 0L && listenMs in 1L..19_999L && completionRatio < 0.25 -> -0.50
+            else -> 1.0
+        }
+
+    val isNegativeSignal: Boolean
+        get() = skipped || (durationMs > 0L && listenMs in 1L..19_999L && completionRatio < 0.25)
+}
+
+data class RecentAnchor(
+    val track: Track,
+    val weight: Double,
 )
+
+data class RecentRecommendation(
+    val track: Track,
+    val reason: String,
+    val score: Double,
+)
+
+data class RecentRecommendationPlan(
+    val anchors: List<RecentAnchor>,
+    val artistAffinity: Map<String, Double>,
+    val artistCoOccurrence: Map<String, Double>,
+    val skippedTrackIds: Set<String>,
+    val skippedArtistPenalties: Map<String, Double>,
+    val recentTrackIds: Set<String>,
+    val recentTitleArtistKeys: Set<String>,
+    val likedTrackIds: Set<String>,
+    val anchorSummary: String,
+) {
+    val hasAnchors: Boolean get() = anchors.isNotEmpty()
+}
 
 data class CuratedSeed(
     val artist: String,
@@ -85,6 +133,7 @@ data class TasteProfile(
     val recentTrackIds: Set<String>,
     val recentTitleArtistKeys: Set<String>,
     val likedTrackIds: Set<String>,
+    val skippedTrackIds: Set<String> = emptySet(),
     val context: ListeningContext,
     val mode: HomeMode = HomeMode.ALL,
 ) {
@@ -208,7 +257,10 @@ object CuratedSeeds {
 object RecommendationEngine {
 
     const val TARGET_QUICK_PICKS = 12
+    const val TARGET_RECENT_RECOMMENDATIONS = 10
     private const val HALF_LIFE_MS = 18.0 * 60.0 * 60.0 * 1000.0 // 18 hours
+    private const val RECENT_HALF_LIFE_MS = 6.0 * 60.0 * 60.0 * 1000.0 // 6 hours for recent-play shelf
+    private const val SESSION_GAP_MS = 35L * 60L * 1000L // 35 min co-occurrence window
     private const val LN2 = 0.6931471805599453
     private const val MIN_DURATION_MS = 60_000L // skip tiny skits / shorts
     private const val MAX_DURATION_MS = 12L * 60L * 1000L // allow long ambient cuts while dropping 1hr loops
@@ -263,8 +315,9 @@ object RecommendationEngine {
 
         val trackScores = LinkedHashMap<String, Double>()
         val artistScores = LinkedHashMap<String, Double>()
+        val skippedTrackIds = HashSet<String>()
 
-        // 1. Play events: strong exponential time decay + session burst + context match
+        // 1. Play events: strong exponential time decay + session burst + engagement + context match
         seedEvents.forEachIndexed { idx, event ->
             val ageMs = (nowMs - event.playedAt).coerceAtLeast(0L).toDouble()
             val decay = exp(-LN2 * ageMs / HALF_LIFE_MS)
@@ -276,13 +329,19 @@ object RecommendationEngine {
             }
             val eventContext = ListeningContext.fromEpochMillis(event.playedAt)
             val contextBoost = if (mode == HomeMode.ALL && eventContext == activeContext) 1.35 else 1.0
-            val weight = 2.0 * decay * sessionBoost * contextBoost
+            val engagement = event.engagementMultiplier
+            val weight = 2.0 * decay * sessionBoost * contextBoost * engagement
 
-            trackScores[event.trackId] = (trackScores[event.trackId] ?: 0.0) + weight
-            val artists = extractNormalizedArtists(event.artist)
-            artists.forEachIndexed { aIdx, artist ->
-                val share = if (aIdx == 0) 1.0 else 0.55
-                artistScores[artist] = (artistScores[artist] ?: 0.0) + (weight * share)
+            if (event.isNegativeSignal) {
+                skippedTrackIds += event.trackId
+                trackScores[event.trackId] = (trackScores[event.trackId] ?: 0.0) + weight
+            } else {
+                trackScores[event.trackId] = (trackScores[event.trackId] ?: 0.0) + weight
+                val artists = extractNormalizedArtists(event.artist)
+                artists.forEachIndexed { aIdx, artist ->
+                    val share = if (aIdx == 0) 1.0 else 0.55
+                    artistScores[artist] = (artistScores[artist] ?: 0.0) + (weight * share)
+                }
             }
         }
 
@@ -323,6 +382,7 @@ object RecommendationEngine {
         }
 
         val candidateTrackPool = trackScores.entries
+            .filter { it.value > 0.0 }
             .sortedByDescending { it.value }
             .mapNotNull { knownTracks[it.key] }
 
@@ -348,6 +408,7 @@ object RecommendationEngine {
             recentTrackIds = recentTrackIds,
             recentTitleArtistKeys = recentTitleArtistKeys,
             likedTrackIds = likedTracks.map { it.id }.toSet(),
+            skippedTrackIds = skippedTrackIds,
             context = activeContext,
             mode = mode,
         )
@@ -426,6 +487,7 @@ object RecommendationEngine {
             bucket.forEachIndexed { rankIndex, track ->
                 if (!isQualityTrack(track)) return@forEachIndexed
                 if (track.id in seedTrackIds) return@forEachIndexed
+                if (track.id in profile.skippedTrackIds) return@forEachIndexed
                 if (!seenInBucket.add(track.id)) return@forEachIndexed
 
                 val dedupeKey = normalizedTrackKey(track)
@@ -546,6 +608,366 @@ object RecommendationEngine {
                 profile = profile,
                 enforceNonAdjacent = false,
             )
+        }
+
+        return selected
+    }
+
+    /**
+     * Builds a dedicated recommendation plan anchored strictly on recently played tracks.
+     * Uses a tight 6-hour half-life, engagement weighting (skip suppression + full-listen boost),
+     * repeat-burst amplification, and session artist co-occurrence graph edges.
+     */
+    fun buildRecentRecommendationPlan(
+        playEvents: List<PlayEvent>,
+        knownTracks: Map<String, Track>,
+        likedTracks: List<Track>,
+        nowMs: Long = System.currentTimeMillis(),
+        maxAnchors: Int = 4,
+        rotation: Int = 0,
+    ): RecentRecommendationPlan {
+        val sortedEvents = playEvents.sortedByDescending { it.playedAt }
+        if (sortedEvents.isEmpty()) {
+            return RecentRecommendationPlan(
+                anchors = emptyList(),
+                artistAffinity = emptyMap(),
+                artistCoOccurrence = emptyMap(),
+                skippedTrackIds = emptySet(),
+                skippedArtistPenalties = emptyMap(),
+                recentTrackIds = emptySet(),
+                recentTitleArtistKeys = emptySet(),
+                likedTrackIds = likedTracks.map { it.id }.toSet(),
+                anchorSummary = "",
+            )
+        }
+
+        val likedIds = likedTracks.map { it.id }.toSet()
+        val trackWeights = LinkedHashMap<String, Double>()
+        val trackPlayCounts = HashMap<String, Int>()
+        val artistWeights = LinkedHashMap<String, Double>()
+        val skippedTrackIds = HashSet<String>()
+        val skippedArtistCounts = HashMap<String, Int>()
+
+        // Track consecutive non-skipped session events for artist co-occurrence edges
+        val positiveSessionEvents = mutableListOf<PlayEvent>()
+
+        sortedEvents.take(60).forEachIndexed { idx, event ->
+            val ageMs = (nowMs - event.playedAt).coerceAtLeast(0L).toDouble()
+            val decay = exp(-LN2 * ageMs / RECENT_HALF_LIFE_MS)
+            val recencyTier = when {
+                idx < 3 -> 2.6
+                idx < 8 -> 1.75
+                idx < 16 -> 1.15
+                else -> 0.85
+            }
+
+            if (event.isNegativeSignal) {
+                skippedTrackIds += event.trackId
+                val primary = primaryArtistNormalized(event.artist)
+                if (primary.isNotBlank()) {
+                    skippedArtistCounts[primary] = (skippedArtistCounts[primary] ?: 0) + 1
+                }
+                // Damp any earlier score on this skipped track
+                trackWeights[event.trackId] = (trackWeights[event.trackId] ?: 0.0) - (1.8 * decay)
+            } else {
+                positiveSessionEvents += event
+                val likedBoost = if (event.trackId in likedIds) 1.2 else 1.0
+                val weight = 2.2 * decay * recencyTier * event.engagementMultiplier * likedBoost
+                trackPlayCounts[event.trackId] = (trackPlayCounts[event.trackId] ?: 0) + 1
+                val repeatBonus = if ((trackPlayCounts[event.trackId] ?: 1) >= 2) 0.55 * decay else 0.0
+                trackWeights[event.trackId] = (trackWeights[event.trackId] ?: 0.0) + weight + repeatBonus
+
+                extractNormalizedArtists(event.artist).forEachIndexed { aIdx, artist ->
+                    val share = if (aIdx == 0) 1.0 else 0.55
+                    artistWeights[artist] = (artistWeights[artist] ?: 0.0) + (weight * share)
+                }
+            }
+        }
+
+        // Build session co-occurrence scores: artists played within 35 minutes of the latest anchor artist
+        val latestPositiveArtist = positiveSessionEvents.firstOrNull()?.let { primaryArtistNormalized(it.artist) }
+        val coOccurrenceRaw = HashMap<String, Double>()
+        for (i in 0 until positiveSessionEvents.lastIndex) {
+            val a = positiveSessionEvents[i]
+            val b = positiveSessionEvents[i + 1]
+            val gap = kotlin.math.abs(a.playedAt - b.playedAt)
+            if (gap <= SESSION_GAP_MS) {
+                val artistA = primaryArtistNormalized(a.artist)
+                val artistB = primaryArtistNormalized(b.artist)
+                if (artistA.isNotBlank() && artistB.isNotBlank() && artistA != artistB) {
+                    val proximity = 1.0 - (gap.toDouble() / SESSION_GAP_MS.toDouble()) * 0.5
+                    if (artistA == latestPositiveArtist) {
+                        coOccurrenceRaw[artistB] = (coOccurrenceRaw[artistB] ?: 0.0) + proximity
+                    }
+                    if (artistB == latestPositiveArtist) {
+                        coOccurrenceRaw[artistA] = (coOccurrenceRaw[artistA] ?: 0.0) + proximity
+                    }
+                    // General session neighborhood signal
+                    coOccurrenceRaw[artistA] = (coOccurrenceRaw[artistA] ?: 0.0) + (proximity * 0.35)
+                    coOccurrenceRaw[artistB] = (coOccurrenceRaw[artistB] ?: 0.0) + (proximity * 0.35)
+                }
+            }
+        }
+
+        val maxArtist = artistWeights.values.maxOrNull()?.coerceAtLeast(1e-6) ?: 1.0
+        val normalizedAffinity = artistWeights.mapValues { (_, v) -> (v / maxArtist).coerceIn(0.0, 1.0) }
+
+        val maxCoOccur = coOccurrenceRaw.values.maxOrNull()?.coerceAtLeast(1e-6) ?: 1.0
+        val normalizedCoOccur = coOccurrenceRaw.mapValues { (_, v) -> (v / maxCoOccur).coerceIn(0.0, 1.0) }
+
+        // Only penalize an artist if skipped 2+ times without strong positive affinity
+        val skippedArtistPenalties = skippedArtistCounts.mapNotNull { (artist, count) ->
+            val posAffinity = normalizedAffinity[artist] ?: 0.0
+            if (count >= 2 && posAffinity < 0.35) {
+                artist to (count.coerceAtMost(4) * 0.45)
+            } else {
+                null
+            }
+        }.toMap()
+
+        val rankedAnchors = trackWeights.entries
+            .filter { (id, score) -> score > 0.0 && id !in skippedTrackIds }
+            .sortedByDescending { it.value }
+            .mapNotNull { (id, score) -> knownTracks[id]?.let { RecentAnchor(it, score) } }
+
+        val rotatedAnchors = if (rotation > 0 && rankedAnchors.size > maxAnchors) {
+            val window = rankedAnchors.take(minOf(rankedAnchors.size, 8))
+            val shift = rotation % window.size
+            window.drop(shift) + window.take(shift) + rankedAnchors.drop(window.size)
+        } else {
+            rankedAnchors
+        }
+
+        // Select up to maxAnchors preferring distinct artists first, then filling by weight
+        val selectedAnchors = mutableListOf<RecentAnchor>()
+        val usedArtists = HashSet<String>()
+        val usedIds = HashSet<String>()
+        for (anchor in rotatedAnchors) {
+            if (selectedAnchors.size >= maxAnchors) break
+            val artist = primaryArtistNormalized(anchor.track.artist)
+            if (artist.isNotBlank() && usedArtists.add(artist) && usedIds.add(anchor.track.id)) {
+                selectedAnchors += anchor
+            }
+        }
+        for (anchor in rotatedAnchors) {
+            if (selectedAnchors.size >= maxAnchors) break
+            if (usedIds.add(anchor.track.id)) {
+                selectedAnchors += anchor
+            }
+        }
+
+        val recentWindow = sortedEvents.take(18)
+        val recentIds = recentWindow.map { it.trackId }.toSet()
+        val recentKeys = recentWindow
+            .mapNotNull { knownTracks[it.trackId] }
+            .map { normalizedTrackKey(it) }
+            .toSet()
+
+        val primaryAnchorTitle = selectedAnchors.firstOrNull()?.track?.title?.take(22)
+        val summary = when {
+            primaryAnchorTitle == null -> ""
+            selectedAnchors.size == 1 -> "from $primaryAnchorTitle"
+            else -> "from $primaryAnchorTitle +${selectedAnchors.size - 1}"
+        }
+
+        return RecentRecommendationPlan(
+            anchors = selectedAnchors,
+            artistAffinity = normalizedAffinity,
+            artistCoOccurrence = normalizedCoOccur,
+            skippedTrackIds = skippedTrackIds,
+            skippedArtistPenalties = skippedArtistPenalties,
+            recentTrackIds = recentIds,
+            recentTitleArtistKeys = recentKeys,
+            likedTrackIds = likedIds,
+            anchorSummary = summary,
+        )
+    }
+
+    /**
+     * Ranks fresh recommendations across recent-anchor radio buckets using:
+     * - Recency/engagement-weighted anchor gravity
+     * - Multi-anchor consensus intersection
+     * - Session artist co-occurrence + affinity
+     * - Skip/recency/duplicate exclusion
+     * - Maximal Marginal Relevance (MMR) diversity spacing
+     */
+    fun rankRecentRecommendations(
+        anchorBuckets: List<Pair<RecentAnchor, List<Track>>>,
+        plan: RecentRecommendationPlan,
+        excludeTrackIds: Set<String> = emptySet(),
+        limit: Int = TARGET_RECENT_RECOMMENDATIONS,
+        randomJitter: Double = 0.0,
+        random: Random = Random.Default,
+    ): List<RecentRecommendation> {
+        if (anchorBuckets.isEmpty() || limit <= 0) return emptyList()
+
+        data class RecentScored(
+            val track: Track,
+            val primaryArtist: String,
+            val dedupeKey: String,
+            var anchorHits: Int = 0,
+            var baseScore: Double = 0.0,
+            var strongestAnchor: Track,
+            var strongestAnchorContribution: Double = 0.0,
+        )
+
+        val maxAnchorWeight = anchorBuckets.maxOfOrNull { it.first.weight }?.coerceAtLeast(1e-6) ?: 1.0
+        val anchorIds = plan.anchors.map { it.track.id }.toSet()
+        val anchorArtists = plan.anchors.map { primaryArtistNormalized(it.track.artist) }.toSet()
+        val candidatesById = LinkedHashMap<String, RecentScored>()
+
+        anchorBuckets.forEachIndexed { bucketIdx, (anchor, tracks) ->
+            val anchorNorm = (anchor.weight / maxAnchorWeight).coerceIn(0.45, 1.0)
+            val recencyDecay = when (bucketIdx) {
+                0 -> 1.25
+                1 -> 1.05
+                2 -> 0.90
+                else -> 0.78
+            }
+            val bucketScale = anchorNorm * recencyDecay
+            val seenInBucket = HashSet<String>()
+
+            tracks.forEachIndexed { rankIdx, track ->
+                if (!isQualityTrack(track)) return@forEachIndexed
+                if (track.id in anchorIds) return@forEachIndexed
+                if (track.id in plan.skippedTrackIds) return@forEachIndexed
+                if (track.id in excludeTrackIds) return@forEachIndexed
+                if (!seenInBucket.add(track.id)) return@forEachIndexed
+
+                val dedupeKey = normalizedTrackKey(track)
+                val primaryArtist = primaryArtistNormalized(track.artist)
+                val contribution = (1.0 / (1.0 + rankIdx * 0.13)) * bucketScale
+
+                val existing = candidatesById[track.id]
+                if (existing == null) {
+                    candidatesById[track.id] = RecentScored(
+                        track = track,
+                        primaryArtist = primaryArtist,
+                        dedupeKey = dedupeKey,
+                        anchorHits = 1,
+                        baseScore = contribution,
+                        strongestAnchor = anchor.track,
+                        strongestAnchorContribution = contribution,
+                    )
+                } else {
+                    existing.anchorHits += 1
+                    existing.baseScore += contribution
+                    if (contribution > existing.strongestAnchorContribution) {
+                        existing.strongestAnchor = anchor.track
+                        existing.strongestAnchorContribution = contribution
+                    }
+                }
+            }
+        }
+
+        if (candidatesById.isEmpty()) return emptyList()
+
+        // Deduplicate alternate uploads/remasters by normalized artist::title
+        val deduped = LinkedHashMap<String, RecentScored>()
+        for (cand in candidatesById.values) {
+            val prev = deduped[cand.dedupeKey]
+            if (prev == null || cand.baseScore > prev.baseScore) {
+                deduped[cand.dedupeKey] = cand
+            }
+        }
+
+        val scoredPool = deduped.values.map { cand ->
+            var score = cand.baseScore
+
+            // Strong graph intersection bonus when a track bridges 2+ recent songs
+            if (cand.anchorHits >= 2) {
+                score += 1.65 * (cand.anchorHits - 1)
+            }
+
+            val artists = extractNormalizedArtists(cand.track.artist)
+            val bestAffinity = artists.mapNotNull { plan.artistAffinity[it] }.maxOrNull() ?: 0.0
+            val bestCoOccur = artists.mapNotNull { plan.artistCoOccurrence[it] }.maxOrNull() ?: 0.0
+            score += bestAffinity * 0.85
+            score += bestCoOccur * 0.70
+
+            // Reward fresh discovery artists bridged by multiple anchors
+            if (cand.primaryArtist !in anchorArtists && cand.anchorHits >= 2) {
+                score += 0.45
+            }
+
+            // Penalize artists the user repeatedly skipped
+            val skipPenalty = plan.skippedArtistPenalties[cand.primaryArtist] ?: 0.0
+            score -= skipPenalty
+
+            val isRecent = cand.track.id in plan.recentTrackIds || cand.dedupeKey in plan.recentTitleArtistKeys
+            if (isRecent) {
+                score -= 3.6
+            }
+
+            if (!isRecent && cand.track.id in plan.likedTrackIds) {
+                score += 0.20
+            }
+
+            if (randomJitter > 0.0) {
+                score += random.nextDouble(-randomJitter, randomJitter)
+            }
+
+            cand.copy(baseScore = score)
+        }.toMutableList()
+
+        // Maximal Marginal Relevance (MMR) greedy selection:
+        // Balances relevance against artist redundancy, zero adjacent duplicates, max 2 per artist
+        val selected = mutableListOf<RecentRecommendation>()
+        val artistCounts = HashMap<String, Int>()
+        val lambda = 0.78
+
+        fun selectPass(avoidRecent: Boolean, maxPerArtist: Int, enforceNonAdjacent: Boolean) {
+            while (selected.size < limit && scoredPool.isNotEmpty()) {
+                val lastArtist = selected.lastOrNull()?.let { primaryArtistNormalized(it.track.artist) }
+                var bestIdx = -1
+                var bestMmr = Double.NEGATIVE_INFINITY
+
+                for (i in scoredPool.indices) {
+                    val cand = scoredPool[i]
+                    val isRecent = cand.track.id in plan.recentTrackIds || cand.dedupeKey in plan.recentTitleArtistKeys
+                    if (avoidRecent && isRecent) continue
+
+                    val artistCount = artistCounts[cand.primaryArtist] ?: 0
+                    if (artistCount >= maxPerArtist) continue
+                    if (enforceNonAdjacent && lastArtist != null && cand.primaryArtist == lastArtist) continue
+
+                    // Redundancy penalty proportional to how often this artist already appears
+                    val redundancy = when {
+                        artistCount == 0 -> 0.0
+                        artistCount == 1 -> 0.55
+                        else -> 0.90
+                    }
+                    val mmr = lambda * cand.baseScore - (1.0 - lambda) * redundancy * 2.5
+                    if (mmr > bestMmr) {
+                        bestMmr = mmr
+                        bestIdx = i
+                    }
+                }
+
+                if (bestIdx < 0) break
+                val picked = scoredPool.removeAt(bestIdx)
+                artistCounts[picked.primaryArtist] = (artistCounts[picked.primaryArtist] ?: 0) + 1
+
+                val reason = when {
+                    picked.anchorHits >= 2 -> "shared vibe"
+                    picked.primaryArtist == primaryArtistNormalized(picked.strongestAnchor.artist) ->
+                        "more ${picked.strongestAnchor.artist.lowercase(Locale.US)}"
+                    else -> "like ${picked.strongestAnchor.title.lowercase(Locale.US)}"
+                }
+                selected += RecentRecommendation(
+                    track = picked.track,
+                    reason = reason,
+                    score = picked.baseScore,
+                )
+            }
+        }
+
+        selectPass(avoidRecent = true, maxPerArtist = 2, enforceNonAdjacent = true)
+        if (selected.size < limit) {
+            selectPass(avoidRecent = true, maxPerArtist = 3, enforceNonAdjacent = false)
+        }
+        if (selected.size < limit) {
+            selectPass(avoidRecent = false, maxPerArtist = limit, enforceNonAdjacent = false)
         }
 
         return selected

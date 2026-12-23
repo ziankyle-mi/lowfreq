@@ -10,8 +10,10 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -61,10 +63,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.ziankyle.lowfreq.core.data.recommendation.HomeMode
+import dev.ziankyle.lowfreq.core.data.recommendation.RecentRecommendation
 import dev.ziankyle.lowfreq.ui.theme.LocalReducedMotion
 import dev.ziankyle.lowfreq.ui.theme.LowfreqMotion
 import dev.ziankyle.lowfreq.core.feedback.LocalTactile
-import dev.ziankyle.lowfreq.core.model.ThemePolarity
 import dev.ziankyle.lowfreq.core.model.Track
 import dev.ziankyle.lowfreq.core.model.formatDuration
 import dev.ziankyle.lowfreq.ui.LowfreqUiState
@@ -166,21 +168,20 @@ fun HomeScreen(
                     }
 
                     AnimatedContent(
-                        targetState = uiState.polarity,
+                        targetState = uiState.theme.isDark,
                         transitionSpec = {
                             (fadeIn(tween(150, easing = LowfreqMotion.EaseOut)) +
                                 scaleIn(initialScale = 0.82f, animationSpec = tween(160, easing = LowfreqMotion.EaseOut))) togetherWith
                                 (fadeOut(tween(100)) + scaleOut(targetScale = 0.82f, animationSpec = tween(100)))
                         },
                         label = "polarityIconMorph",
-                    ) { polarity ->
-                        val isVoid = polarity == ThemePolarity.VOID
+                    ) { isDark ->
                         TactileIconButton(
-                            icon = if (isVoid) LowfreqIcons.Sun else LowfreqIcons.Moon,
-                            contentDescription = if (isVoid) {
-                                "switch to archival paper light theme"
+                            icon = if (isDark) LowfreqIcons.Sun else LowfreqIcons.Moon,
+                            contentDescription = if (isDark) {
+                                "switch to light theme"
                             } else {
-                                "switch to void dark theme"
+                                "switch to dark theme"
                             },
                             tint = colors.inkSecondary,
                             iconSize = 19.dp,
@@ -329,6 +330,44 @@ fun HomeScreen(
             }
         }
 
+        if (uiState.recentRecommendations.isNotEmpty()) {
+            item(key = "recent_recs_header") {
+                Spacer(Modifier.height(28.dp))
+                SectionHeader(
+                    title = "Based on recent",
+                    trailing = uiState.recentRecommendationLabel.ifBlank {
+                        "%02d picks".format(uiState.recentRecommendations.size)
+                    },
+                )
+                Spacer(Modifier.height(14.dp))
+            }
+
+            item(key = "recent_recs_row") {
+                val recQueue = remember(uiState.recentRecommendations) {
+                    uiState.recentRecommendations.map { it.track }
+                }
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    items(
+                        items = uiState.recentRecommendations,
+                        key = { "rec_${it.track.id}" },
+                    ) { rec ->
+                        RecentRecommendationCard(
+                            recommendation = rec,
+                            isActive = rec.track.id == activeTrackId,
+                            onClick = { onPlayTrack(rec.track, recQueue, "based on recent") },
+                            onLongClick = {
+                                tactile?.tick()
+                                onTrackMore(rec.track)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
         if (uiState.recentTracks.size > 1) {
             item(key = "keep_listening_header") {
                 Spacer(Modifier.height(28.dp))
@@ -453,6 +492,71 @@ private fun ResumeFeatureCard(
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RecentRecommendationCard(
+    recommendation: RecentRecommendation,
+    isActive: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val colors = lowfreqColors
+    val track = recommendation.track
+    Column(
+        modifier = Modifier
+            .width(148.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
+    ) {
+        ArtworkImage(
+            url = track.thumbnailUrl,
+            contentDescription = track.title,
+            cornerRadius = 12.dp,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(9.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (isActive) {
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(colors.accent),
+                )
+            }
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = track.artist,
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.inkSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = recommendation.reason,
+            style = MonoMetaStyle,
+            color = colors.inkMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

@@ -206,4 +206,102 @@ class RecommendationEngineTest {
         assertEquals(ListeningContext.READING, readingProfile.context)
         assertEquals(listOf(readingTrack), readingProfile.seedTracks)
     }
+
+    @Test
+    fun recentRecommendationsSuppressSkipsBoostConsensusAndRespectExclusions() {
+        val now = 1_750_000_000_000L
+        val fullTrack1 = track("fo_1", "Seigfried", "Frank Ocean", 335_000L)
+        val fullTrack2 = track("bo_1", "Charcoal Baby", "Blood Orange", 242_000L)
+        val skippedTrack = track("sk_1", "Random Track", "Skipped Artist", 210_000L)
+        val known = listOf(fullTrack1, fullTrack2, skippedTrack).associateBy { it.id }
+
+        val events = listOf(
+            PlayEvent(
+                trackId = skippedTrack.id,
+                artist = skippedTrack.artist,
+                playedAt = now - 60_000L,
+                listenMs = 6_000L,
+                durationMs = 210_000L,
+                skipped = true,
+            ),
+            PlayEvent(
+                trackId = skippedTrack.id,
+                artist = skippedTrack.artist,
+                playedAt = now - 120_000L,
+                listenMs = 5_000L,
+                durationMs = 210_000L,
+                skipped = true,
+            ),
+            PlayEvent(
+                trackId = fullTrack1.id,
+                artist = fullTrack1.artist,
+                playedAt = now - 180_000L,
+                listenMs = 320_000L,
+                durationMs = 335_000L,
+                skipped = false,
+            ),
+            PlayEvent(
+                trackId = fullTrack2.id,
+                artist = fullTrack2.artist,
+                playedAt = now - 480_000L,
+                listenMs = 230_000L,
+                durationMs = 242_000L,
+                skipped = false,
+            ),
+        )
+
+        val plan = RecommendationEngine.buildRecentRecommendationPlan(
+            playEvents = events,
+            knownTracks = known,
+            likedTracks = listOf(fullTrack1),
+            nowMs = now,
+        )
+
+        assertTrue(plan.hasAnchors)
+        assertTrue("Skipped track must not become an anchor", plan.anchors.none { it.track.id == skippedTrack.id })
+        assertTrue("Skipped artist should carry a penalty", (plan.skippedArtistPenalties["skipped artist"] ?: 0.0) > 0.0)
+        assertTrue("Co-occurring artist should have signal", (plan.artistCoOccurrence["blood orange"] ?: 0.0) > 0.0)
+
+        val sharedTrack = track("dij_1", "The Dress", "Dijon")
+        val alreadyInQuickPicks = track("qp_dup", "Already In Quick Picks", "Daniel Caesar")
+        val skippedArtistCand = track("sk_2", "Another Cut", "Skipped Artist")
+
+        val bucketA = listOf(
+            skippedTrack,
+            alreadyInQuickPicks,
+            sharedTrack,
+            skippedArtistCand,
+            track("sam_1", "Blood On Me", "Sampha"),
+            track("sol_1", "Cranes in the Sky", "Solange"),
+            track("fo_2", "White Ferrari", "Frank Ocean"),
+            track("fo_3", "Self Control", "Frank Ocean"),
+            track("fo_4", "Ivy", "Frank Ocean"),
+        )
+        val bucketB = listOf(
+            sharedTrack,
+            track("fka_1", "Cellophane", "FKA twigs"),
+            track("jb_1", "Retrograde", "James Blake"),
+            track("ku_1", "Melting", "Kali Uchis"),
+            track("sl_1", "Dark Red", "Steve Lacy"),
+        )
+
+        val recs = RecommendationEngine.rankRecentRecommendations(
+            anchorBuckets = listOf(plan.anchors[0] to bucketA, plan.anchors[1] to bucketB),
+            plan = plan,
+            excludeTrackIds = setOf(alreadyInQuickPicks.id),
+            limit = 8,
+        )
+
+        assertEquals(8, recs.size)
+        assertTrue("Excluded Quick Picks track must not appear", recs.none { it.track.id == alreadyInQuickPicks.id })
+        assertTrue("Skipped track must not appear", recs.none { it.track.id == skippedTrack.id })
+        assertEquals("Multi-anchor consensus track should lead", sharedTrack.id, recs.first().track.id)
+        assertEquals("shared vibe", recs.first().reason)
+
+        for (i in 1 until recs.size) {
+            val prev = RecommendationEngine.primaryArtistNormalized(recs[i - 1].track.artist)
+            val curr = RecommendationEngine.primaryArtistNormalized(recs[i].track.artist)
+            assertFalse("Adjacent duplicate artist at index $i: $curr", prev == curr)
+        }
+    }
 }
