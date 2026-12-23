@@ -1,7 +1,6 @@
 package dev.ziankyle.lowfreq.ui.home
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,9 +9,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +19,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,7 +28,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -43,7 +38,6 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,12 +45,10 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import dev.ziankyle.lowfreq.ui.theme.LocalReducedMotion
 import dev.ziankyle.lowfreq.ui.theme.LowfreqMotion
 import dev.ziankyle.lowfreq.core.feedback.LocalTactile
 import dev.ziankyle.lowfreq.core.model.ThemePolarity
@@ -72,14 +64,11 @@ import dev.ziankyle.lowfreq.ui.components.TrackRow
 import dev.ziankyle.lowfreq.ui.theme.MonoMetaStyle
 import dev.ziankyle.lowfreq.ui.theme.lowfreqColors
 
-private val MOODS = listOf("all", "relax", "commute", "workout", "late")
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     uiState: LowfreqUiState,
     activeTrackId: String?,
-    onSelectMood: (String) -> Unit,
     onRefresh: () -> Unit,
     onTogglePolarity: () -> Unit,
     onPlayTrack: (Track, List<Track>, String) -> Unit,
@@ -89,7 +78,6 @@ fun HomeScreen(
 ) {
     val colors = lowfreqColors
     val tactile = LocalTactile.current
-    val reducedMotion = LocalReducedMotion.current
     val resumeTrack = uiState.recentTracks.firstOrNull() ?: uiState.quickPicks.firstOrNull()
     val offlineCount = uiState.downloadedTracks.count { it.isOfflineReady }
     val isRefreshing = uiState.isLoadingHome && uiState.quickPicks.isNotEmpty()
@@ -124,7 +112,7 @@ fun HomeScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 10.dp),
+                    .padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -189,67 +177,6 @@ fun HomeScreen(
                     }
                 }
             }
-        }
-
-        item(key = "moods") {
-            // Material 3 Filter Chips row (48dp touch height, crisp monochrome selection)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MOODS.forEach { mood ->
-                    val isSelected = uiState.selectedMood == mood
-                    val duration = if (reducedMotion) 0 else LowfreqMotion.MicroMs
-                    val chipBg by animateColorAsState(
-                        targetValue = if (isSelected) colors.inkPrimary else colors.surface,
-                        animationSpec = tween(duration, easing = LowfreqMotion.EaseOut),
-                        label = "moodChipBg",
-                    )
-                    val chipFg by animateColorAsState(
-                        targetValue = if (isSelected) colors.inkInverse else colors.inkSecondary,
-                        animationSpec = tween(duration, easing = LowfreqMotion.EaseOut),
-                        label = "moodChipFg",
-                    )
-                    val chipBorder by animateColorAsState(
-                        targetValue = if (isSelected) colors.inkPrimary else colors.hairline.copy(alpha = 0.7f),
-                        animationSpec = tween(duration, easing = LowfreqMotion.EaseOut),
-                        label = "moodChipBorder",
-                    )
-                    val chipShape = RoundedCornerShape(10.dp)
-
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .semantics { selected = isSelected }
-                            .clickable {
-                                tactile?.tick()
-                                onSelectMood(mood)
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .heightIn(min = 34.dp)
-                                .clip(chipShape)
-                                .background(chipBg)
-                                .border(0.75.dp, chipBorder, chipShape)
-                                .padding(horizontal = 14.dp, vertical = 7.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = mood,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = chipFg,
-                            )
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
         }
 
         if (resumeTrack != null) {

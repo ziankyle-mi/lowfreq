@@ -5,6 +5,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import dev.ziankyle.lowfreq.LowfreqApp
+import dev.ziankyle.lowfreq.core.data.recommendation.CuratedSeeds
+import dev.ziankyle.lowfreq.core.data.recommendation.PlayEvent
+import dev.ziankyle.lowfreq.core.data.recommendation.RecommendationEngine
 import dev.ziankyle.lowfreq.core.model.LyricsData
 import dev.ziankyle.lowfreq.core.model.PlaybackUiState
 import dev.ziankyle.lowfreq.core.model.Playlist
@@ -13,6 +16,9 @@ import dev.ziankyle.lowfreq.core.model.Track
 import dev.ziankyle.lowfreq.core.security.SecurityGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,7 +27,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 @Immutable
@@ -34,7 +42,6 @@ data class AppSnackbarState(
 @Immutable
 data class LowfreqUiState(
     val polarity: ThemePolarity = ThemePolarity.VOID,
-    val selectedMood: String = "all",
     val quickPicks: List<Track> = emptyList(),
     val recentTracks: List<Track> = emptyList(),
     val isLoadingHome: Boolean = true,
@@ -71,15 +78,24 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
     private var lyricsJob: Job? = null
     private var noticeJob: Job? = null
     private val snackbarSeq = AtomicLong(0L)
+    private val refreshCounter = AtomicInteger(0)
     @Volatile
     private var pendingUndoAction: (() -> Unit)? = null
-    private val moodFeedCache = ConcurrentHashMap<String, List<Track>>()
+    private val curatedSeedCache = ConcurrentHashMap<String, Track>()
+    @Volatile
+    private var lastFeedPlayTimestamp: Long = 0L
+    @Volatile
+    private var playsSinceLastFeed: Int = 0
+    @Volatile
+    private var lastFeedDominantArtist: String? = null
+    @Volatile
+    private var lastFeedHadHistory: Boolean = false
 
     init {
         app.playerController.connect()
         observeDatabase()
         observeActiveTrackForLyrics()
-        loadHomeFeed("all")
+        loadQuickPicks(forceRefresh = false, silent = false)
     }
 
     private fun observeDatabase() {
@@ -87,6 +103,7 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
             app.database.changes.collect {
                 val knownMap = app.database.getAllKnownTracksMap()
                 val recent = app.database.getRecentTracks(20)
+                val playEvents = app.database.getRecentPlayEvents(120)
                 val liked = app.database.getLikedTracks()
                 val downloaded = app.database.getDownloadedTracks()
                 val bytes = app.database.getTotalDownloadedBytes()
@@ -111,7 +128,32 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
                         actionSheetTrack = state.actionSheetTrack?.let { knownMap[it.id] ?: it },
                     )
                 }
+
+                maybeRefreshQuickPicksForNewPlays(playEvents)
             }
+        }
+    }
+
+    private fun maybeRefreshQuickPicksForNewPlays(playEvents: List<PlayEvent>) {
+        val latestTs = playEvents.firstOrNull()?.playedAt ?: return
+        if (latestTs <= lastFeedPlayTimestamp) return
+
+        val newEventsCount = playEvents.count { it.playedAt > lastFeedPlayTimestamp }
+        playsSinceLastFeed = newEventsCount
+
+        val recentTopArtist = playEvents.take(5)
+            .map { RecommendationEngine.primaryArtistNormalized(it.artist) }
+            .filter { it.isNotBlank() }
+            .groupingBy { it }
+            .eachCount()
+            .maxByOrNull { it.value }
+            ?.key
+
+        val transitionedFromColdStart = !lastFeedHadHistory && playEvents.isNotEmpty()
+        val artistShifted = recentTopArtist != null && recentTopArtist != lastFeedDominantArtist
+
+        if (transitionedFromColdStart || artistShifted || playsSinceLastFeed >= 2) {
+            loadQuickPicks(forceRefresh = false, silent = true, debounceMs = 900L)
         }
     }
 
@@ -151,43 +193,34 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
         }
     }
 
-    fun selectMood(mood: String) {
-        if (_ui.value.selectedMood == mood && _ui.value.quickPicks.isNotEmpty()) return
-        val cached = moodFeedCache[mood]
-        if (!cached.isNullOrEmpty()) {
-            _ui.update { it.copy(selectedMood = mood, quickPicks = cached, isLoadingHome = false, homeError = null) }
-            return
-        }
-        _ui.update { it.copy(selectedMood = mood) }
-        loadHomeFeed(mood, forceRefresh = false)
-    }
-
     fun refreshHome() {
-        loadHomeFeed(_ui.value.selectedMood, forceRefresh = true)
+        loadQuickPicks(forceRefresh = true, silent = false)
     }
 
-    private fun loadHomeFeed(mood: String, forceRefresh: Boolean = false) {
-        if (!forceRefresh) {
-            moodFeedCache[mood]?.takeIf { it.isNotEmpty() }?.let { cached ->
-                _ui.update { it.copy(quickPicks = cached, isLoadingHome = false, homeError = null) }
-                return
-            }
-        }
+    private fun loadQuickPicks(
+        forceRefresh: Boolean,
+        silent: Boolean,
+        debounceMs: Long = 0L,
+    ) {
         homeJob?.cancel()
         homeJob = viewModelScope.launch {
-            _ui.update { it.copy(isLoadingHome = true, homeError = null) }
-            val result = runCatching { app.streamResolver.browseMood(mood) }
-            val knownMap = app.database.getAllKnownTracksMap()
+            if (debounceMs > 0L) delay(debounceMs)
+            if (!silent) {
+                _ui.update { it.copy(isLoadingHome = true, homeError = null) }
+            }
+
+            val result = runCatching { buildPersonalizedQuickPicks(forceRefresh) }
+            val knownMap = withContext(Dispatchers.IO) { app.database.getAllKnownTracksMap() }
+
             result.fold(
                 onSuccess = { tracks ->
                     val merged = tracks.map { knownMap[it.id] ?: it }
                     if (merged.isNotEmpty()) {
-                        moodFeedCache[mood] = merged
                         _ui.update {
                             it.copy(quickPicks = merged, isLoadingHome = false, homeError = null)
                         }
-                    } else {
-                        val offlineFallback = app.database.getDownloadedTracks()
+                    } else if (!silent) {
+                        val offlineFallback = withContext(Dispatchers.IO) { app.database.getDownloadedTracks() }
                         _ui.update {
                             it.copy(
                                 quickPicks = offlineFallback,
@@ -198,17 +231,105 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
                     }
                 },
                 onFailure = {
-                    val offlineFallback = app.database.getDownloadedTracks()
-                    _ui.update {
-                        it.copy(
-                            quickPicks = offlineFallback,
-                            isLoadingHome = false,
-                            homeError = if (offlineFallback.isEmpty()) "offline — downloaded tracks will appear here" else null,
-                        )
+                    if (!silent) {
+                        val offlineFallback = withContext(Dispatchers.IO) { app.database.getDownloadedTracks() }
+                        _ui.update {
+                            it.copy(
+                                quickPicks = offlineFallback,
+                                isLoadingHome = false,
+                                homeError = if (offlineFallback.isEmpty()) "offline — downloaded tracks will appear here" else null,
+                            )
+                        }
                     }
                 },
             )
         }
+    }
+
+    private suspend fun buildPersonalizedQuickPicks(forceRefresh: Boolean): List<Track> = withContext(Dispatchers.IO) {
+        val knownMap = app.database.getAllKnownTracksMap()
+        val playEvents = app.database.getRecentPlayEvents(120)
+        val likedTracks = app.database.getLikedTracks()
+        val playlistTracks = app.database.getAllPlaylistTracks()
+
+        val rotation = if (forceRefresh) refreshCounter.incrementAndGet() else 0
+        val profile = RecommendationEngine.buildTasteProfile(
+            playEvents = playEvents,
+            knownTracks = knownMap,
+            likedTracks = likedTracks,
+            playlistTracks = playlistTracks,
+            seedRotation = rotation,
+        )
+
+        lastFeedPlayTimestamp = playEvents.firstOrNull()?.playedAt ?: lastFeedPlayTimestamp
+        playsSinceLastFeed = 0
+        lastFeedDominantArtist = profile.dominantArtist
+        lastFeedHadHistory = profile.hasHistory
+
+        // Gather up to 3 seeds: user history first; blend curated context seeds on cold-start or thin history
+        val activeSeeds = profile.seedTracks.toMutableList()
+        if (activeSeeds.size < 2) {
+            val needed = if (activeSeeds.isEmpty()) 3 else 1
+            val curated = CuratedSeeds.forContext(profile.context, count = needed)
+            val resolvedCurated = coroutineScope {
+                curated.map { seed ->
+                    async { resolveCuratedSeed(seed.searchQuery, seed.artist) }
+                }.awaitAll().filterNotNull()
+            }
+            for (seedTrack in resolvedCurated) {
+                if (activeSeeds.none { it.id == seedTrack.id }) {
+                    activeSeeds += seedTrack
+                }
+            }
+        }
+
+        if (activeSeeds.isEmpty()) return@withContext emptyList()
+
+        // Fetch RDAMVM Song Radio for all active seeds in parallel
+        val radioBuckets = coroutineScope {
+            activeSeeds.map { seed ->
+                async {
+                    val related = runCatching { app.streamResolver.getRelatedTracks(seed.id) }
+                        .getOrDefault(emptyList())
+                    if (related.isNotEmpty()) {
+                        related
+                    } else {
+                        // Resilient fallback if YouTube next/radio returns empty
+                        runCatching { app.streamResolver.searchMusic(seed.artist) }
+                            .getOrDefault(emptyList())
+                    }
+                }
+            }.awaitAll()
+        }
+
+        val ranked = RecommendationEngine.rankCandidates(
+            radioBuckets = radioBuckets,
+            profile = profile,
+            limit = RecommendationEngine.TARGET_QUICK_PICKS,
+            randomJitter = if (forceRefresh) 0.45 else 0.0,
+        )
+
+        if (ranked.isNotEmpty()) return@withContext ranked
+
+        // Last-resort fallback if radio results were completely stripped by filtering
+        radioBuckets.flatten()
+            .distinctBy { it.id }
+            .take(RecommendationEngine.TARGET_QUICK_PICKS)
+    }
+
+    private suspend fun resolveCuratedSeed(query: String, expectedArtist: String): Track? {
+        curatedSeedCache[query]?.let { return it }
+        val results = runCatching { app.streamResolver.searchMusic(query) }.getOrDefault(emptyList())
+        val expectedNorm = RecommendationEngine.primaryArtistNormalized(expectedArtist)
+        val best = results.firstOrNull { track ->
+            RecommendationEngine.isQualityTrack(track) &&
+                RecommendationEngine.extractNormalizedArtists(track.artist).any { it == expectedNorm }
+        } ?: results.firstOrNull { RecommendationEngine.isQualityTrack(it) }
+            ?: results.firstOrNull()
+        if (best != null) {
+            curatedSeedCache[query] = best
+        }
+        return best
     }
 
     fun onSearchQueryChange(query: String) {

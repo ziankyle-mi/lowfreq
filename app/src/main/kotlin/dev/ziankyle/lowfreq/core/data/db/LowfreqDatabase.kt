@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import dev.ziankyle.lowfreq.core.data.recommendation.PlayEvent
 import dev.ziankyle.lowfreq.core.model.DownloadStatus
 import dev.ziankyle.lowfreq.core.model.Playlist
 import dev.ziankyle.lowfreq.core.model.ThemePolarity
@@ -102,13 +103,51 @@ class LowfreqDatabase(context: Context) : SQLiteOpenHelper(
             )
             """.trimIndent(),
         )
+        db.execSQL(
+            """
+            CREATE TABLE play_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                track_id TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                played_at INTEGER NOT NULL,
+                FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
         db.execSQL("CREATE INDEX idx_tracks_last_played ON tracks(last_played_at DESC)")
         db.execSQL("CREATE INDEX idx_tracks_liked ON tracks(is_liked)")
         db.execSQL("CREATE INDEX idx_tracks_download ON tracks(download_status)")
         db.execSQL("CREATE INDEX idx_playlist_tracks_order ON playlist_tracks(playlist_id, position)")
+        db.execSQL("CREATE INDEX idx_play_events_time ON play_events(played_at DESC)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS play_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    track_id TEXT NOT NULL,
+                    artist TEXT NOT NULL,
+                    played_at INTEGER NOT NULL,
+                    FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE
+                )
+                """.trimIndent(),
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_play_events_time ON play_events(played_at DESC)")
+            // Seed initial play_events from existing tracks that were already played
+            db.execSQL(
+                """
+                INSERT INTO play_events (track_id, artist, played_at)
+                SELECT id, artist, last_played_at
+                FROM tracks
+                WHERE last_played_at > 0
+                ORDER BY last_played_at DESC
+                LIMIT $MAX_PLAY_EVENTS
+                """.trimIndent(),
+            )
+        }
+    }
 
     private fun notifyChanged() {
         _changes.tryEmit(Unit)
@@ -146,13 +185,56 @@ class LowfreqDatabase(context: Context) : SQLiteOpenHelper(
     }
 
     fun markPlayed(track: Track) {
+        val now = System.currentTimeMillis()
         upsertTrack(track)
+        val db = writableDatabase
         val cv = ContentValues().apply {
-            put("last_played_at", System.currentTimeMillis())
+            put("last_played_at", now)
         }
-        writableDatabase.update("tracks", cv, "id = ?", arrayOf(track.id))
+        db.update("tracks", cv, "id = ?", arrayOf(track.id))
+
+        val eventCv = ContentValues().apply {
+            put("track_id", track.id)
+            put("artist", track.artist)
+            put("played_at", now)
+        }
+        db.insert("play_events", null, eventCv)
+        db.execSQL(
+            """
+            DELETE FROM play_events
+            WHERE id NOT IN (
+                SELECT id FROM play_events ORDER BY played_at DESC LIMIT $MAX_PLAY_EVENTS
+            )
+            """.trimIndent(),
+        )
         notifyChanged()
     }
+
+    fun getRecentPlayEvents(limit: Int = 120): List<PlayEvent> {
+        val events = mutableListOf<PlayEvent>()
+        readableDatabase.rawQuery(
+            "SELECT track_id, artist, played_at FROM play_events ORDER BY played_at DESC LIMIT ?",
+            arrayOf(limit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                events += PlayEvent(
+                    trackId = c.getString(0),
+                    artist = c.getString(1),
+                    playedAt = c.getLong(2),
+                )
+            }
+        }
+        return events
+    }
+
+    fun getAllPlaylistTracks(): List<Track> = queryTracks(
+        """
+        SELECT DISTINCT t.* FROM tracks t
+        JOIN playlist_tracks pt ON pt.track_id = t.id
+        ORDER BY t.added_at DESC
+        """.trimIndent(),
+        emptyArray(),
+    )
 
     fun toggleLike(track: Track): Boolean {
         upsertTrack(track)
@@ -435,6 +517,7 @@ class LowfreqDatabase(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DB_NAME = "lowfreq.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
+        private const val MAX_PLAY_EVENTS = 250
     }
 }

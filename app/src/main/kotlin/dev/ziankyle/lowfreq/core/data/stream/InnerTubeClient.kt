@@ -25,7 +25,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
  * Lightweight anonymous YouTube Music InnerTube client:
- * - WEB_REMIX for fast song search & mood feeds
+ * - WEB_REMIX for fast song search & RDAMVM song-radio recommendations
  * - VISIONOS audio-only HLS VOD (itag 234/233) for primary playback & offline download
  *   (returns HTTP 200 across 0%-100% of every song, immune to YouTube's 512KB PO-token 403 block)
  * - Automatic cascade fallback to IOS / ANDROID_VR adaptive streams if HLS is absent
@@ -67,15 +67,36 @@ class InnerTubeClient(
         extractTracksFromElement(root).distinctBy { it.id }
     }
 
-    suspend fun browseMoodFeed(mood: String): List<Track> = withContext(Dispatchers.IO) {
-        val query = when (mood.lowercase()) {
-            "relax" -> "chill lo-fi ambient late night music"
-            "commute" -> "hip hop r&b alternative drive music"
-            "workout" -> "high energy rap electronic workout"
-            "late" -> "frank ocean aphex twin ambient midnight"
-            else -> "popular hip hop indie r&b songs"
-        }
-        searchSongs(query)
+    /**
+     * Fetches YouTube Music's Song Radio ("Up Next" / RDAMVM automix) for a given seed videoId.
+     * Returns sonically matched tracks from the same artist and vibe-adjacent artists.
+     */
+    suspend fun getRelatedTracks(videoId: String): List<Track> = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", "WEB_REMIX")
+                    put("clientVersion", WEB_REMIX_VERSION)
+                    put("hl", "en")
+                    put("gl", "US")
+                }
+            }
+            put("videoId", videoId)
+            put("playlistId", "RDAMVM$videoId")
+            put("isAudioOnly", true)
+        }.toString()
+
+        val root = postInnerTube(
+            url = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false",
+            jsonBody = body,
+            origin = "https://music.youtube.com",
+            clientNameHeader = "67",
+            clientVersion = WEB_REMIX_VERSION,
+        ) ?: return@withContext emptyList()
+
+        extractRadioTracksFromElement(root)
+            .filter { it.id != videoId }
+            .distinctBy { it.id }
     }
 
     suspend fun resolveAudioStream(videoId: String): ResolvedStream? = withContext(Dispatchers.IO) {
@@ -392,6 +413,74 @@ class InnerTubeClient(
         return bestUrl
     }
 
+    internal fun extractRadioTracksFromElement(element: JsonElement): List<Track> {
+        val tracks = mutableListOf<Track>()
+        walkJsonSkipping(element, skipKeys = setOf("counterpart")) { obj ->
+            val panel = obj["playlistPanelVideoRenderer"]?.jsonObject
+            if (panel != null) {
+                parsePlaylistPanelVideo(panel)?.let { tracks += it }
+                return@walkJsonSkipping
+            }
+            val listItem = obj["musicResponsiveListItemRenderer"]?.jsonObject
+            if (listItem != null) {
+                parseMusicListItem(listItem)?.let { tracks += it }
+            }
+        }
+        return tracks
+    }
+
+    private fun parsePlaylistPanelVideo(renderer: JsonObject): Track? {
+        val videoId = renderer["videoId"]?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.length in 8..16 }
+            ?: findFirstVideoId(renderer)
+            ?: return null
+
+        val title = renderer["title"]
+            ?.let { extractRunsText(it).trim() }
+            ?.takeIf { it.isNotBlank() } ?: return null
+
+        val shortByline = renderer["shortBylineText"]
+            ?.let { extractRunsText(it).trim() }
+            .orEmpty()
+
+        val longBylineParts = renderer["longBylineText"]
+            ?.let { extractRunsList(it) }
+            .orEmpty()
+            .map { it.trim() }
+            .filter { part ->
+                part.isNotBlank() &&
+                    part != "•" &&
+                    part != "·" &&
+                    !part.endsWith("plays", ignoreCase = true) &&
+                    !part.endsWith("views", ignoreCase = true) &&
+                    !YEAR_REGEX.matches(part)
+            }
+
+        val artist = shortByline
+            .ifBlank { longBylineParts.firstOrNull().orEmpty() }
+            .ifBlank { "Unknown artist" }
+
+        val album = longBylineParts.getOrNull(1)
+            ?.takeIf { !it.equals(artist, ignoreCase = true) }
+            .orEmpty()
+
+        val durationText = renderer["lengthText"]?.let { extractRunsText(it).trim() }.orEmpty()
+        val durationMs = parseDurationText(durationText) ?: 0L
+
+        val thumbUrl = extractBestThumbnail(renderer["thumbnail"]) ?: defaultThumbUrl(videoId)
+        val isExplicit = renderer["badges"]?.toString()?.contains("MUSIC_EXPLICIT_BADGE") == true
+
+        return Track(
+            id = videoId,
+            title = title,
+            artist = artist,
+            album = album,
+            durationMs = durationMs,
+            thumbnailUrl = upgradeThumbSize(thumbUrl),
+            isExplicit = isExplicit,
+        )
+    }
+
     private fun walkJson(element: JsonElement, onObject: (JsonObject) -> Unit) {
         when (element) {
             is JsonObject -> {
@@ -400,6 +489,26 @@ class InnerTubeClient(
             }
             is JsonArray -> {
                 for (item in element) walkJson(item, onObject)
+            }
+            else -> Unit
+        }
+    }
+
+    private fun walkJsonSkipping(
+        element: JsonElement,
+        skipKeys: Set<String>,
+        onObject: (JsonObject) -> Unit,
+    ) {
+        when (element) {
+            is JsonObject -> {
+                onObject(element)
+                for ((key, value) in element) {
+                    if (key in skipKeys) continue
+                    walkJsonSkipping(value, skipKeys, onObject)
+                }
+            }
+            is JsonArray -> {
+                for (item in element) walkJsonSkipping(item, skipKeys, onObject)
             }
             else -> Unit
         }
@@ -434,6 +543,7 @@ class InnerTubeClient(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
 
         private val HLS_AUDIO_URI_REGEX = Regex("""#EXT-X-MEDIA:[^\r\n]*URI="([^"]+)"[^\r\n]*TYPE=AUDIO""")
+        private val YEAR_REGEX = Regex("^\\d{4}$")
 
         private val FALLBACK_PLAYER_CLIENTS = listOf(
             ClientProfile(

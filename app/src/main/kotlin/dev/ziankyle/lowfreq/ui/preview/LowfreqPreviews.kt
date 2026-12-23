@@ -85,7 +85,6 @@ private val samplePlaylists = listOf(
 
 private val sampleUiState = LowfreqUiState(
     polarity = ThemePolarity.VOID,
-    selectedMood = "all",
     quickPicks = sampleTracks,
     recentTracks = sampleTracks,
     isLoadingHome = false,
@@ -138,7 +137,6 @@ fun HomeScreenVoidPreview() {
             HomeScreen(
                 uiState = sampleUiState,
                 activeTrackId = "trk_02",
-                onSelectMood = {},
                 onRefresh = {},
                 onTogglePolarity = {},
                 onPlayTrack = { _, _, _ -> },

@@ -8,7 +8,7 @@ import java.util.concurrent.ConcurrentHashMap
 interface StreamResolver {
     suspend fun resolveStream(videoId: String, localPath: String? = null): ResolvedStream?
     suspend fun searchMusic(query: String): List<Track>
-    suspend fun browseMood(mood: String): List<Track>
+    suspend fun getRelatedTracks(videoId: String): List<Track>
     fun invalidate(videoId: String)
 }
 
@@ -59,9 +59,9 @@ class HybridStreamResolver(
         return if (primaryResults.isNotEmpty()) primaryResults else fallback.searchSongs(trimmed)
     }
 
-    override suspend fun browseMood(mood: String): List<Track> {
-        val primaryFeed = primary.browseMoodFeed(mood)
-        return if (primaryFeed.isNotEmpty()) primaryFeed else fallback.searchSongs("$mood music")
+    override suspend fun getRelatedTracks(videoId: String): List<Track> {
+        if (videoId.isBlank()) return emptyList()
+        return primary.getRelatedTracks(videoId)
     }
 
     override fun invalidate(videoId: String) {
