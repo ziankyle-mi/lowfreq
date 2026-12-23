@@ -400,7 +400,7 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "lowfreq · 1.1.0",
+                    text = "lowfreq · 1.1.1",
                     style = MonoMetaStyle,
                     color = colors.inkMuted,
                 )
