@@ -10,14 +10,22 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <canvas id="ocean" aria-hidden="true" width="1" height="1"></canvas>
+  <script src="ocean.js" defer></script>
+  <audio preload="none" loop src="https://www.raylynch.com/audio_excerpts/oh_of_pleasure.mp3"></audio>
+  <script src="sound.js" defer></script>
   <header>
     <h1><img src="lowfreq.svg" alt="" width="52" height="49">lowfreq</h1>
-    <a href="https://github.com/ziankyle-mi/lowfreq">
-      View on GitHub
-      <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-        <path d="M3 13 13 3M3.5 3H13v9.5"/>
-      </svg>
-    </a>
+    <div class="actions">
+      <button type="button" id="sound" aria-label="Play music" title="Play music">
+        <svg aria-hidden="true" width="23" height="23" class="off" viewBox="0 0 256 256" fill="currentColor"><path d="M52.44,36A6,6,0,0,0,43.56,44L78,81.94l-.08.06H32A14,14,0,0,0,18,96v64a14,14,0,0,0,14,14H77.94l70.38,54.74A6,6,0,0,0,158,224V169.92L203.56,220a6,6,0,0,0,8.88-8.08ZM30,160V96a2,2,0,0,1,2-2H74v68H32A2,2,0,0,1,30,160Zm116,51.73L86,165.07V90.93l.11-.08L146,156.72Zm41.5-66.53a26,26,0,0,0,0-34.37,6,6,0,1,1,9-7.93,38,38,0,0,1,0,50.24,6,6,0,0,1-9-7.94ZM107.41,66.68a6,6,0,0,1,1.06-8.42l39.85-31A6,6,0,0,1,158,32v74.83a6,6,0,0,1-12,0V44.27L115.83,67.73A6,6,0,0,1,107.41,66.68ZM246,128a77.86,77.86,0,0,1-19.86,52,6,6,0,1,1-8.94-8,66,66,0,0,0,0-88,6,6,0,1,1,8.94-8A77.86,77.86,0,0,1,246,128Z"/></svg>
+        <svg aria-hidden="true" width="23" height="23" class="on" viewBox="0 0 256 256" fill="currentColor"><path d="M154.64,26.61a6,6,0,0,0-6.32.65L77.94,82H32A14,14,0,0,0,18,96v64a14,14,0,0,0,14,14H77.94l70.38,54.74A6,6,0,0,0,158,224V32A6,6,0,0,0,154.64,26.61ZM30,160V96a2,2,0,0,1,2-2H74v68H32A2,2,0,0,1,30,160Zm116,51.73L86,165.07V90.93l60-46.66Zm50.53-108.85a38,38,0,0,1,0,50.24,6,6,0,1,1-9-7.94,26,26,0,0,0,0-34.37,6,6,0,0,1,9-7.93ZM246,128a77.86,77.86,0,0,1-19.86,52,6,6,0,1,1-8.94-8,66,66,0,0,0,0-88,6,6,0,1,1,8.94-8A77.86,77.86,0,0,1,246,128Z"/></svg>
+      </button>
+      <a class="github" href="https://github.com/ziankyle-mi/lowfreq">
+        <span><span class="prefix">View on </span>GitHub</span>
+        <svg aria-hidden="true" width="19" height="19" viewBox="0 0 256 256" fill="currentColor"><path d="M200,64V168a8,8,0,0,1-16,0V83.31L69.66,197.66a8,8,0,0,1-11.32-11.32L172.69,72H88a8,8,0,0,1,0-16H192A8,8,0,0,1,200,64Z"/></svg>
+      </a>
+    </div>
   </header>
   <main>
     <p class="lyrics">
@@ -25,7 +33,21 @@
       <strong>we’re somewhere over water</strong>
       <span>the cabin lights go out</span>
     </p>
+    <button class="download" type="button" aria-live="polite">
+      <span>Download for Android</span>
+    </button>
     <p class="description">Ad-free music with synced lyrics for Android.</p>
   </main>
+  <script>
+    // Replace this placeholder with a download link when the APK is available.
+    const download = document.querySelector('.download');
+    const label = download.querySelector('span');
+    let reset;
+    download.addEventListener('click', () => {
+      clearTimeout(reset);
+      label.textContent = 'Coming soon';
+      reset = setTimeout(() => { label.textContent = 'Download for Android'; }, 2400);
+    });
+  </script>
 </body>
 </html>
