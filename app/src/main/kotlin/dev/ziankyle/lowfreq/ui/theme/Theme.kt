@@ -28,7 +28,7 @@ object LowfreqMotion {
     val EaseOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
     const val MicroMs = 130
     const val SettleMs = 220
-    const val PolarityMs = 240
+    const val PolarityMs = 200
 
     /** Material 3 Standard physics-based spring specs (no cartoon overshoot, interruptible). */
     val StandardSpring = spring<Float>(

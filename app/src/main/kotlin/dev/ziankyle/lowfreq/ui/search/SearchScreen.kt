@@ -16,7 +16,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.platform.LocalFocusManager
+import dev.ziankyle.lowfreq.core.model.CatalogItem
+import dev.ziankyle.lowfreq.core.model.SearchFilter
+import dev.ziankyle.lowfreq.ui.components.TextTabs
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -40,7 +47,6 @@ import dev.ziankyle.lowfreq.ui.LowfreqUiState
 import dev.ziankyle.lowfreq.ui.components.EmptyNotice
 import dev.ziankyle.lowfreq.ui.components.LowfreqIcons
 import dev.ziankyle.lowfreq.ui.components.TactileIconButton
-import dev.ziankyle.lowfreq.ui.components.TrackRow
 import dev.ziankyle.lowfreq.ui.theme.MonoMetaStyle
 import dev.ziankyle.lowfreq.ui.theme.lowfreqColors
 
@@ -49,6 +55,9 @@ fun SearchScreen(
     uiState: LowfreqUiState,
     activeTrackId: String?,
     onQueryChange: (String) -> Unit,
+    onFilter: (SearchFilter) -> Unit,
+    onOpen: (CatalogItem) -> Unit,
+    onBack: () -> Unit,
     onSubmitSearch: (String) -> Unit,
     onDeleteHistory: (String) -> Unit,
     onPlayTrack: (Track, List<Track>, String) -> Unit,
@@ -56,7 +65,32 @@ fun SearchScreen(
     contentBottomPadding: Dp,
 ) {
     val colors = lowfreqColors
-
+    val focus = LocalFocusManager.current
+    val results = key(uiState.searchQuery, uiState.searchFilter) { rememberLazyListState() }
+    val state = rememberSaveableStateHolder()
+    val depth = uiState.pages.size
+    LaunchedEffect(depth) { state.removeState(depth + 1) }
+    val page = uiState.pages.lastOrNull()
+    if (page != null) {
+        state.SaveableStateProvider(depth) {
+            CatalogScreen(page, activeTrackId, onOpen, onBack, onPlayTrack, onTrackMore, contentBottomPadding)
+        }
+        return
+    }
+    val filter = uiState.searchFilter
+    val all = filter == SearchFilter.ALL
+    val artists = when (filter) {
+        SearchFilter.ALL -> uiState.artists.take(2)
+        SearchFilter.ARTISTS -> uiState.artists
+        else -> emptyList()
+    }
+    val albums = when (filter) {
+        SearchFilter.ALL -> uiState.albums.take(3)
+        SearchFilter.ALBUMS -> uiState.albums
+        else -> emptyList()
+    }
+    val songs = if (all || filter == SearchFilter.SONGS) uiState.searchResults else emptyList()
+    val open: (CatalogItem) -> Unit = { focus.clearFocus(); onOpen(it) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -92,7 +126,7 @@ fun SearchScreen(
                     Text(
                         text = "songs, artists, albums",
                         style = MaterialTheme.typography.bodyLarge,
-                        color = colors.inkMuted,
+                        color = colors.inkSecondary,
                     )
                 }
                 BasicTextField(
@@ -102,7 +136,7 @@ fun SearchScreen(
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.inkPrimary),
                     cursorBrush = SolidColor(colors.accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { onSubmitSearch(uiState.searchQuery) }),
+                    keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); onSubmitSearch(uiState.searchQuery) }),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -120,37 +154,37 @@ fun SearchScreen(
             }
         }
 
-        Spacer(Modifier.height(14.dp))
-
+        Spacer(Modifier.height(8.dp))
+        TextTabs(SearchFilter.entries, filter, { it.label }, onFilter)
         LazyColumn(
+            state = results,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = contentBottomPadding + 20.dp),
+            contentPadding = PaddingValues(bottom = contentBottomPadding + 32.dp),
         ) {
             when {
-                uiState.isSearching -> {
-                    item(key = "searching") {
-                        EmptyNotice(message = "searching...")
+                uiState.searchQuery.isNotBlank() -> {
+                    if (artists.isNotEmpty()) {
+                        if (all) item { GroupTitle("artists", onMore = { onFilter(SearchFilter.ARTISTS) }) }
+                        items(artists, key = { it.id }) { CatalogRow(it, open) }
                     }
-                }
-
-                uiState.searchError != null -> {
-                    item(key = "search_err") {
-                        EmptyNotice(message = uiState.searchError)
+                    if (songs.isNotEmpty()) {
+                        if (all) item { GroupTitle("songs", onMore = { onFilter(SearchFilter.SONGS) }) }
+                        songRows(if (all) songs.take(4) else songs, activeTrackId, "search",
+                            { track, _, source -> focus.clearFocus(); onPlayTrack(track, songs, source) }, onTrackMore)
                     }
-                }
-
-                uiState.searchResults.isNotEmpty() -> {
-                    itemsIndexed(
-                        items = uiState.searchResults,
-                        key = { _, t -> "sr_${t.id}" },
-                    ) { idx, track ->
-                        TrackRow(
-                            track = track,
-                            isActive = track.id == activeTrackId,
-                            showDivider = idx < uiState.searchResults.lastIndex,
-                            onClick = { onPlayTrack(track, uiState.searchResults, "search") },
-                            onMoreClick = { onTrackMore(track) },
-                        )
+                    if (albums.isNotEmpty()) {
+                        if (all) item { GroupTitle("albums", onMore = { onFilter(SearchFilter.ALBUMS) }) }
+                        items(albums, key = { it.id }) { CatalogRow(it, open) }
+                    }
+                    if (artists.isEmpty() && songs.isEmpty() && albums.isEmpty()) {
+                        item {
+                            when {
+                                uiState.isSearching -> EmptyNotice("searching…")
+                                filter in uiState.failedFilters || (all && uiState.failedFilters.isNotEmpty()) ->
+                                    RetryNotice { onSubmitSearch(uiState.searchQuery) }
+                                else -> EmptyNotice("no matches", "try another spelling or filter")
+                            }
+                        }
                     }
                 }
 
@@ -159,7 +193,7 @@ fun SearchScreen(
                         Text(
                             text = "recent",
                             style = MonoMetaStyle,
-                            color = colors.inkMuted,
+                            color = colors.inkSecondary,
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
                         )
                     }
@@ -203,8 +237,8 @@ fun SearchScreen(
                 else -> {
                     item(key = "search_idle") {
                         EmptyNotice(
-                            message = "find any track",
-                            subtext = "ad-free streaming and offline downloads",
+                            message = "search your music",
+                            subtext = "find an artist, song or album",
                         )
                     }
                 }

@@ -11,6 +11,11 @@ import dev.ziankyle.lowfreq.core.data.recommendation.PlayEvent
 import dev.ziankyle.lowfreq.core.data.recommendation.RecentRecommendation
 import dev.ziankyle.lowfreq.core.data.recommendation.RecommendationEngine
 import dev.ziankyle.lowfreq.core.model.AppTheme
+import dev.ziankyle.lowfreq.core.model.CatalogItem
+import dev.ziankyle.lowfreq.core.model.CatalogPage
+import dev.ziankyle.lowfreq.core.model.PageKind
+import dev.ziankyle.lowfreq.core.model.SearchFilter
+import kotlinx.coroutines.ensureActive
 import dev.ziankyle.lowfreq.core.model.LyricsData
 import dev.ziankyle.lowfreq.core.model.PlaybackUiState
 import dev.ziankyle.lowfreq.core.model.Playlist
@@ -54,9 +59,13 @@ data class LowfreqUiState(
     val homeError: String? = null,
     val searchQuery: String = "",
     val searchResults: List<Track> = emptyList(),
+    val artists: List<CatalogItem> = emptyList(),
+    val albums: List<CatalogItem> = emptyList(),
+    val searchFilter: SearchFilter = SearchFilter.ALL,
+    val pages: List<CatalogPage> = emptyList(),
+    val failedFilters: Set<SearchFilter> = emptySet(),
     val searchHistory: List<String> = emptyList(),
     val isSearching: Boolean = false,
-    val searchError: String? = null,
     val likedTracks: List<Track> = emptyList(),
     val downloadedTracks: List<Track> = emptyList(),
     val totalOfflineBytes: Long = 0L,
@@ -79,7 +88,9 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
     val playback: StateFlow<PlaybackUiState> = app.playerController.state
 
     private var searchJob: Job? = null
-    private val searchSeq = AtomicLong(0L)
+    private var pageJob: Job? = null
+    private val themeDispatcher = Dispatchers.IO.limitedParallelism(1)
+    @Volatile private var themeChosen = false
     private var homeJob: Job? = null
     private var recentRecsJob: Job? = null
     private var lyricsJob: Job? = null
@@ -128,7 +139,7 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
 
                 _ui.update { state ->
                     state.copy(
-                        theme = theme,
+                        theme = if (themeChosen) state.theme else theme,
                         hapticsEnabled = hapticsEnabled,
                         recentTracks = recent,
                         likedTracks = liked,
@@ -142,6 +153,9 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
                             rec.copy(track = knownMap[rec.track.id] ?: rec.track)
                         },
                         searchResults = state.searchResults.map { knownMap[it.id] ?: it },
+                        pages = state.pages.map { page ->
+                            page.copy(tracks = page.tracks.map { knownMap[it.id] ?: it })
+                        },
                         actionSheetTrack = state.actionSheetTrack?.let { knownMap[it.id] ?: it },
                     )
                 }
@@ -210,15 +224,17 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
 
     fun selectTheme(theme: AppTheme) {
         if (_ui.value.theme == theme) return
+        themeChosen = true
         _ui.update { it.copy(theme = theme) }
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(themeDispatcher) {
             app.database.setTheme(theme)
         }
     }
 
     fun togglePolarity() {
-        val wantDark = !_ui.value.theme.isDark
-        viewModelScope.launch(Dispatchers.IO) {
+        themeChosen = true
+        viewModelScope.launch(themeDispatcher) {
+            val wantDark = !_ui.value.theme.isDark
             val target = app.database.getLastThemeForPolarity(isDark = wantDark)
             _ui.update { it.copy(theme = target) }
             app.database.setTheme(target)
@@ -514,60 +530,76 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
         return best
     }
 
-    fun onSearchQueryChange(query: String) {
-        val safeQuery = query.take(SecurityGuard.MAX_SEARCH_QUERY_LEN)
-        _ui.update { it.copy(searchQuery = safeQuery, searchError = null) }
+    fun onSearchQueryChange(query: String) = search(query, submit = false)
+
+    fun submitSearch(query: String = _ui.value.searchQuery) = search(query, submit = true)
+
+    fun selectSearchFilter(filter: SearchFilter) {
+        _ui.update { it.copy(searchFilter = filter) }
+    }
+
+    private fun search(raw: String, submit: Boolean) {
+        val query = SecurityGuard.sanitizeText(raw, SecurityGuard.MAX_SEARCH_QUERY_LEN)
         searchJob?.cancel()
-        if (safeQuery.isBlank()) {
-            _ui.update { it.copy(searchResults = emptyList(), isSearching = false) }
-            return
+        closeCatalog()
+        _ui.update {
+            it.copy(
+                searchQuery = if (submit) query else raw.take(SecurityGuard.MAX_SEARCH_QUERY_LEN),
+                searchResults = emptyList(), artists = emptyList(), albums = emptyList(),
+                isSearching = query.isNotEmpty(), failedFilters = emptySet(),
+                searchFilter = if (query.isEmpty()) SearchFilter.ALL else it.searchFilter,
+            )
         }
-        val reqId = searchSeq.incrementAndGet()
+        if (query.isEmpty()) return
+        if (submit) launchIO { app.database.addSearchQuery(query) }
         searchJob = viewModelScope.launch {
-            delay(280L)
-            executeSearch(SecurityGuard.sanitizeText(safeQuery, SecurityGuard.MAX_SEARCH_QUERY_LEN), reqId, saveHistory = false)
+            if (!submit) delay(280L)
+            coroutineScope {
+                // One slow or unavailable category mustn't block the others.
+                for (filter in listOf(SearchFilter.ARTISTS, SearchFilter.ALBUMS, SearchFilter.SONGS)) {
+                    launch {
+                        try {
+                            if (filter == SearchFilter.SONGS) {
+                                val songs = app.streamResolver.searchMusic(query)
+                                val known = withContext(Dispatchers.IO) { app.database.getAllKnownTracksMap() }
+                                _ui.update { it.copy(searchResults = songs.map { song -> known[song.id] ?: song }) }
+                            } else {
+                                val artists = filter == SearchFilter.ARTISTS
+                                val results = app.innerTubeClient.searchCatalog(query, if (artists) PageKind.ARTIST else PageKind.ALBUM)
+                                _ui.update { if (artists) it.copy(artists = results) else it.copy(albums = results) }
+                            }
+                        } catch (e: Exception) {
+                            ensureActive()
+                            _ui.update { it.copy(failedFilters = it.failedFilters + filter) }
+                        }
+                    }
+                }
+            }
+            _ui.update { it.copy(isSearching = false) }
         }
     }
 
-    fun submitSearch(query: String = _ui.value.searchQuery) {
-        val trimmed = SecurityGuard.sanitizeText(query, SecurityGuard.MAX_SEARCH_QUERY_LEN)
-        if (trimmed.isBlank()) return
-        _ui.update { it.copy(searchQuery = trimmed, searchError = null) }
-        searchJob?.cancel()
-        val reqId = searchSeq.incrementAndGet()
-        searchJob = viewModelScope.launch {
-            executeSearch(trimmed, reqId, saveHistory = true)
+    fun openCatalog(item: CatalogItem) {
+        pageJob?.cancel()
+        val stack = _ui.value.pages.let { if (it.lastOrNull()?.item == item) it.dropLast(1) else it }
+        val pending = CatalogPage(item, loading = true)
+        _ui.update { it.copy(pages = stack + pending) }
+        pageJob = viewModelScope.launch {
+            val page = try {
+                val result = app.innerTubeClient.browse(item)
+                val known = withContext(Dispatchers.IO) { app.database.getAllKnownTracksMap() }
+                result.copy(tracks = result.tracks.map { known[it.id] ?: it })
+            } catch (e: Exception) {
+                ensureActive()
+                CatalogPage(item, failed = true)
+            }
+            _ui.update { it.copy(pages = it.pages.dropLast(1) + page) }
         }
     }
 
-    private suspend fun executeSearch(query: String, reqId: Long, saveHistory: Boolean) {
-        _ui.update { it.copy(isSearching = true, searchError = null) }
-        if (saveHistory) {
-            launchIO { app.database.addSearchQuery(query) }
-        }
-        val result = runCatching { app.streamResolver.searchMusic(query) }
-        if (searchSeq.get() != reqId) return
-        val knownMap = app.database.getAllKnownTracksMap()
-        result.fold(
-            onSuccess = { list ->
-                val merged = list.map { knownMap[it.id] ?: it }
-                _ui.update {
-                    it.copy(
-                        searchResults = merged,
-                        isSearching = false,
-                        searchError = if (merged.isEmpty()) "nothing matched \"$query\"" else null,
-                    )
-                }
-            },
-            onFailure = {
-                _ui.update {
-                    it.copy(
-                        isSearching = false,
-                        searchError = "search failed — check connection",
-                    )
-                }
-            },
-        )
+    fun closeCatalog(all: Boolean = true) {
+        pageJob?.cancel()
+        _ui.update { it.copy(pages = if (all) emptyList() else it.pages.dropLast(1)) }
     }
 
     fun deleteSearchHistoryItem(query: String) {

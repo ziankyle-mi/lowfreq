@@ -8,6 +8,7 @@ import android.os.Bundle
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -177,6 +178,10 @@ private fun LowfreqRoot(
         uiState.playlists.firstOrNull { it.id == id }
     }
 
+    BackHandler(enabled = activeTab == 1 && uiState.pages.isNotEmpty() && !playerExpanded && openPlaylist == null) {
+        viewModel.closeCatalog(all = false)
+    }
+
     // Native Android Predictive Back for Playlist Detail (reveals Archive underneath)
     PredictiveBackHandler(enabled = !playerExpanded && openPlaylist != null) { progressFlow ->
         try {
@@ -247,6 +252,9 @@ private fun LowfreqRoot(
                         uiState = uiState,
                         activeTrackId = playback.currentTrack?.id,
                         onQueryChange = viewModel::onSearchQueryChange,
+                        onFilter = viewModel::selectSearchFilter,
+                        onOpen = viewModel::openCatalog,
+                        onBack = { viewModel.closeCatalog(all = false) },
                         onSubmitSearch = viewModel::submitSearch,
                         onDeleteHistory = viewModel::deleteSearchHistoryItem,
                         onPlayTrack = viewModel::playTrack,
@@ -327,7 +335,7 @@ private fun LowfreqRoot(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.ground.copy(alpha = 0.94f))
+                    .background(colors.ground)
                     .navigationBarsPadding(),
             ) {
                 AnimatedVisibility(
@@ -384,6 +392,7 @@ private fun LowfreqRoot(
                         selected = activeTab == 1 && openPlaylist == null,
                         onClick = {
                             viewModel.openPlaylist(null)
+                            if (activeTab == 1) viewModel.closeCatalog()
                             activeTab = 1
                         },
                         modifier = Modifier.weight(1f),

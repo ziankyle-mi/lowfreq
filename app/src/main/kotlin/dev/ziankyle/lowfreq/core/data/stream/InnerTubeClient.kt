@@ -1,6 +1,12 @@
 package dev.ziankyle.lowfreq.core.data.stream
 
+import dev.ziankyle.lowfreq.core.model.CatalogItem
+import dev.ziankyle.lowfreq.core.model.CatalogPage
+import dev.ziankyle.lowfreq.core.model.PageKind
 import dev.ziankyle.lowfreq.core.model.ResolvedStream
+import kotlinx.coroutines.ensureActive
+import kotlinx.serialization.json.JsonObjectBuilder
+import java.io.IOException
 import dev.ziankyle.lowfreq.core.model.Track
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -42,7 +48,7 @@ class InnerTubeClient(
     @Volatile
     private var visitorFetchedAtMs: Long = 0L
 
-    suspend fun searchSongs(query: String): List<Track> = withContext(Dispatchers.IO) {
+    private fun catalogRequest(path: String, fields: JsonObjectBuilder.() -> Unit): JsonObject? {
         val body = buildJsonObject {
             putJsonObject("context") {
                 putJsonObject("client") {
@@ -52,19 +58,64 @@ class InnerTubeClient(
                     put("gl", "US")
                 }
             }
-            put("query", query)
-            put("params", SONGS_FILTER_PARAMS)
-        }.toString()
-
-        val root = postInnerTube(
-            url = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
-            jsonBody = body,
+            fields()
+        }
+        return postInnerTube(
+            url = "https://music.youtube.com/youtubei/v1/$path?prettyPrint=false",
+            jsonBody = body.toString(),
             origin = "https://music.youtube.com",
             clientNameHeader = "67",
             clientVersion = WEB_REMIX_VERSION,
-        ) ?: return@withContext emptyList()
+        )
+    }
 
+    suspend fun searchSongs(query: String): List<Track> = withContext(Dispatchers.IO) {
+        val root = catalogRequest("search") {
+            put("query", query)
+            put("params", SONGS_FILTER_PARAMS)
+        } ?: return@withContext emptyList()
         extractTracksFromElement(root).distinctBy { it.id }
+    }
+
+    suspend fun searchCatalog(query: String, kind: PageKind) = withContext(Dispatchers.IO) {
+        val filter = when (kind) {
+            PageKind.ARTIST -> "Ig"
+            PageKind.ALBUM -> "IY"
+            else -> error("Unsupported search type")
+        }
+        val root = catalogRequest("search") {
+            put("query", query)
+            put("params", "EgWKAQ${filter}AWoMEA4QChADEAQQCRAF")
+        } ?: throw IOException("Search unavailable")
+        CatalogParser.results(root, kind)
+    }
+
+    suspend fun browse(item: CatalogItem): CatalogPage = withContext(Dispatchers.IO) {
+        var root = catalogRequest("browse") {
+            put("browseId", item.id)
+            item.params?.let { put("params", it) }
+        } ?: throw IOException("Page unavailable")
+        val page = CatalogParser.page(root, item)
+        val tracks = page.tracks.toMutableList()
+        val releases = page.shelves.firstOrNull()?.releases.orEmpty().toMutableList()
+        val visited = mutableSetOf<String>()
+        while (item.kind != PageKind.ARTIST) {
+            val token = CatalogParser.continuation(root)?.takeIf { it.isNotBlank() } ?: break
+            if (!visited.add(token)) break
+            ensureActive()
+            root = catalogRequest("browse") { put("continuation", token) }
+                ?: throw IOException("Incomplete track list")
+            val next = CatalogParser.page(root, page.item)
+            tracks.addAll(next.tracks)
+            releases.addAll(next.shelves.firstOrNull()?.releases.orEmpty())
+        }
+        if (tracks.isEmpty() && releases.isEmpty()) throw IOException("Empty page")
+        page.copy(
+            tracks = tracks,
+            shelves = if (item.kind == PageKind.RELEASES) page.shelves.map {
+                it.copy(releases = releases.distinctBy { release -> release.id })
+            } else page.shelves,
+        )
     }
 
     /**

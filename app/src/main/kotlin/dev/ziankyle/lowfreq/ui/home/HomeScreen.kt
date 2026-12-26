@@ -1,14 +1,8 @@
 package dev.ziankyle.lowfreq.ui.home
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -74,7 +68,7 @@ import dev.ziankyle.lowfreq.ui.components.ArtworkImage
 import dev.ziankyle.lowfreq.ui.components.EmptyNotice
 import dev.ziankyle.lowfreq.ui.components.LowfreqIcons
 import dev.ziankyle.lowfreq.ui.components.SectionHeader
-import dev.ziankyle.lowfreq.ui.components.TactileIconButton
+import dev.ziankyle.lowfreq.ui.settings.ThemeSwitch
 import dev.ziankyle.lowfreq.ui.components.TrackRow
 import dev.ziankyle.lowfreq.ui.theme.MonoMetaStyle
 import dev.ziankyle.lowfreq.ui.theme.lowfreqColors
@@ -167,30 +161,7 @@ fun HomeScreen(
                         }
                     }
 
-                    AnimatedContent(
-                        targetState = uiState.theme.isDark,
-                        transitionSpec = {
-                            (fadeIn(tween(150, easing = LowfreqMotion.EaseOut)) +
-                                scaleIn(initialScale = 0.82f, animationSpec = tween(160, easing = LowfreqMotion.EaseOut))) togetherWith
-                                (fadeOut(tween(100)) + scaleOut(targetScale = 0.82f, animationSpec = tween(100)))
-                        },
-                        label = "polarityIconMorph",
-                    ) { isDark ->
-                        TactileIconButton(
-                            icon = if (isDark) LowfreqIcons.Sun else LowfreqIcons.Moon,
-                            contentDescription = if (isDark) {
-                                "switch to light theme"
-                            } else {
-                                "switch to dark theme"
-                            },
-                            tint = colors.inkSecondary,
-                            iconSize = 19.dp,
-                            onClick = {
-                                tactile?.click()
-                                onTogglePolarity()
-                            },
-                        )
-                    }
+                    ThemeSwitch(uiState.theme.isDark, onTogglePolarity)
                 }
             }
         }

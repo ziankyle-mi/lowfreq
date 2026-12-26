@@ -52,7 +52,7 @@ class LowfreqApp : Application(), SingletonImageLoader.Factory {
         LowfreqDatabase(this)
     }
 
-    private val innerTubeClient: InnerTubeClient by lazy {
+    val innerTubeClient: InnerTubeClient by lazy {
         InnerTubeClient(httpClient)
     }
 
