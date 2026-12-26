@@ -94,7 +94,7 @@ fun NowPlayingOverlay(
     onDeleteDownload: (String) -> Unit,
     onJumpToQueue: (Int) -> Unit,
     onRemoveFromQueue: (Int) -> Unit,
-    onAddToPlaylist: (Track) -> Unit,
+    onTrackMore: (Track) -> Unit,
     predictiveBackProgress: Float = 0f,
 ) {
     val track = playback.currentTrack ?: return
@@ -207,9 +207,11 @@ fun NowPlayingOverlay(
                     onClick = onCollapse,
                 )
 
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = playback.sourceLabel,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         style = MonoMetaStyle,
                         color = colors.inkSecondary,
                     )
@@ -235,11 +237,11 @@ fun NowPlayingOverlay(
                 }
 
                 TactileIconButton(
-                    icon = LowfreqIcons.PlaylistAdd,
-                    contentDescription = "add to playlist",
+                    icon = LowfreqIcons.More,
+                    contentDescription = "song options",
                     tint = colors.inkSecondary,
                     iconSize = 19.dp,
-                    onClick = { onAddToPlaylist(track) },
+                    onClick = { onTrackMore(track) },
                 )
             }
         }

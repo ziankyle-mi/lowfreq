@@ -309,6 +309,17 @@ class PlayerController(
         }
     }
 
+    fun dismissTracks(matches: (Track) -> Boolean) {
+        val c = controller ?: return
+        for (index in queueTracks.indices.reversed()) {
+            if (matches(queueTracks[index]) && index < c.mediaItemCount) {
+                queueTracks.removeAt(index)
+                c.removeMediaItem(index)
+            }
+        }
+        syncStateFromPlayer()
+    }
+
     fun removeFromQueue(index: Int) {
         val c = controller ?: return
         if (index in 0 until c.mediaItemCount && index != c.currentMediaItemIndex) {

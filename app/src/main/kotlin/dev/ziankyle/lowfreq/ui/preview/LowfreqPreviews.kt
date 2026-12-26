@@ -193,7 +193,7 @@ fun NowPlayingVoidPreview() {
             onDeleteDownload = {},
             onJumpToQueue = {},
             onRemoveFromQueue = {},
-            onAddToPlaylist = {},
+            onTrackMore = {},
         )
     }
 }
@@ -223,7 +223,7 @@ fun NowPlayingPaperPreview() {
             onDeleteDownload = {},
             onJumpToQueue = {},
             onRemoveFromQueue = {},
-            onAddToPlaylist = {},
+            onTrackMore = {},
         )
     }
 }

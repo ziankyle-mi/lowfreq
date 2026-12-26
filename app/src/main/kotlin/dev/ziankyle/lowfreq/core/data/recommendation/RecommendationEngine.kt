@@ -471,6 +471,7 @@ object RecommendationEngine {
         limit: Int = TARGET_QUICK_PICKS,
         randomJitter: Double = 0.0,
         random: Random = Random.Default,
+        feedback: Feedback = Feedback(),
     ): List<Track> {
         if (radioBuckets.isEmpty() || limit <= 0) return emptyList()
 
@@ -485,7 +486,7 @@ object RecommendationEngine {
             }
             val seenInBucket = HashSet<String>()
             bucket.forEachIndexed { rankIndex, track ->
-                if (!isQualityTrack(track)) return@forEachIndexed
+                if (feedback.excluded(track) || !isQualityTrack(track)) return@forEachIndexed
                 if (track.id in seedTrackIds) return@forEachIndexed
                 if (track.id in profile.skippedTrackIds) return@forEachIndexed
                 if (!seenInBucket.add(track.id)) return@forEachIndexed
@@ -521,7 +522,7 @@ object RecommendationEngine {
         }
 
         val scoredList = deduped.values.map { cand ->
-            var finalScore = cand.score
+            var finalScore = cand.score - feedback.penalty(cand.track)
 
             if (cand.seedHits >= 2) {
                 finalScore += 1.45 * (cand.seedHits - 1)
@@ -798,6 +799,7 @@ object RecommendationEngine {
         limit: Int = TARGET_RECENT_RECOMMENDATIONS,
         randomJitter: Double = 0.0,
         random: Random = Random.Default,
+        feedback: Feedback = Feedback(),
     ): List<RecentRecommendation> {
         if (anchorBuckets.isEmpty() || limit <= 0) return emptyList()
 
@@ -828,7 +830,7 @@ object RecommendationEngine {
             val seenInBucket = HashSet<String>()
 
             tracks.forEachIndexed { rankIdx, track ->
-                if (!isQualityTrack(track)) return@forEachIndexed
+                if (feedback.excluded(track) || !isQualityTrack(track)) return@forEachIndexed
                 if (track.id in anchorIds) return@forEachIndexed
                 if (track.id in plan.skippedTrackIds) return@forEachIndexed
                 if (track.id in excludeTrackIds) return@forEachIndexed
@@ -872,7 +874,7 @@ object RecommendationEngine {
         }
 
         val scoredPool = deduped.values.map { cand ->
-            var score = cand.baseScore
+            var score = cand.baseScore - feedback.penalty(cand.track)
 
             // Strong graph intersection bonus when a track bridges 2+ recent songs
             if (cand.anchorHits >= 2) {

@@ -50,6 +50,8 @@ fun TrackActionSheet(
     onToggleLike: () -> Unit,
     onDownload: () -> Unit,
     onDeleteDownload: () -> Unit,
+    dismissed: Boolean,
+    onToggleInterest: () -> Unit,
     onAddToPlaylist: () -> Unit,
 ) {
     val colors = lowfreqColors
@@ -116,6 +118,14 @@ fun TrackActionSheet(
                 tint = if (track.isLiked) colors.accent else colors.inkPrimary,
                 onClick = {
                     onToggleLike()
+                    onDismiss()
+                },
+            )
+            SheetOptionRow(
+                icon = LowfreqIcons.Close,
+                label = if (dismissed) "Allow recommendations" else "Not interested",
+                onClick = {
+                    onToggleInterest()
                     onDismiss()
                 },
             )

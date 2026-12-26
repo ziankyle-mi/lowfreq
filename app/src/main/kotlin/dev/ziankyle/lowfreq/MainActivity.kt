@@ -15,6 +15,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -215,218 +220,256 @@ private fun LowfreqRoot(
         }
     }
 
-    val bottomClearance = if (playback.currentTrack != null) 156.dp else 80.dp
+    LaunchedEffect(playback.currentTrack?.id) {
+        if (playback.currentTrack == null) playerExpanded = false
+    }
+
+    val threshold = with(LocalDensity.current) { 12.dp.toPx() }
+    var navVisible by remember(activeTab, openPlaylist?.id, uiState.pages.size) { mutableStateOf(true) }
+    LaunchedEffect(uiState.searchQuery, uiState.searchFilter, uiState.selectedMode) {
+        navVisible = true
+    }
+    val scroll = remember(activeTab, openPlaylist?.id, uiState.pages.size, threshold) {
+        object : NestedScrollConnection {
+            private var distance = 0f
+
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                    distance = 0f
+                    navVisible = true
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && consumed.y < 0f) {
+                    distance -= consumed.y
+                    if (distance >= threshold) navVisible = false
+                }
+                return Offset.Zero
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.ground),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding(),
-        ) {
-            Crossfade(
-                targetState = activeTab,
-                animationSpec = tween(
-                    durationMillis = if (reducedMotion) 0 else 180,
-                    easing = LowfreqMotion.EaseOut,
-                ),
-                label = "rootTabs",
-            ) { tab ->
-                when (tab) {
-                    0 -> HomeScreen(
-                        uiState = uiState,
-                        activeTrackId = playback.currentTrack?.id,
-                        onSelectMode = viewModel::selectMode,
-                        onRefresh = viewModel::refreshHome,
-                        onTogglePolarity = viewModel::togglePolarity,
-                        onPlayTrack = viewModel::playTrack,
-                        onTrackMore = viewModel::openTrackActions,
-                        contentBottomPadding = bottomClearance,
-                        listState = homeListState,
-                    )
-
-                    1 -> SearchScreen(
-                        uiState = uiState,
-                        activeTrackId = playback.currentTrack?.id,
-                        onQueryChange = viewModel::onSearchQueryChange,
-                        onFilter = viewModel::selectSearchFilter,
-                        onOpen = viewModel::openCatalog,
-                        onBack = { viewModel.closeCatalog(all = false) },
-                        onSubmitSearch = viewModel::submitSearch,
-                        onDeleteHistory = viewModel::deleteSearchHistoryItem,
-                        onPlayTrack = viewModel::playTrack,
-                        onTrackMore = viewModel::openTrackActions,
-                        contentBottomPadding = bottomClearance,
-                    )
-
-                    2 -> LibraryScreen(
-                        uiState = uiState,
-                        activeTrackId = playback.currentTrack?.id,
-                        onCreatePlaylist = viewModel::openCreatePlaylistDialog,
-                        onOpenPlaylist = viewModel::openPlaylist,
-                        onPlayTrack = viewModel::playTrack,
-                        onTrackMore = viewModel::openTrackActions,
-                        contentBottomPadding = bottomClearance,
-                    )
-
-                    3 -> SettingsScreen(
-                        uiState = uiState,
-                        onSelectTheme = viewModel::selectTheme,
-                        onToggleHaptics = viewModel::toggleHaptics,
-                        onClearSearchHistory = viewModel::clearSearchHistory,
-                        contentBottomPadding = bottomClearance,
-                        listState = settingsListState,
-                    )
-                }
-            }
-
-            if (openPlaylist != null) {
-                PlaylistDetailScreen(
-                    playlist = openPlaylist,
-                    tracks = uiState.openPlaylistTracks,
-                    activeTrackId = playback.currentTrack?.id,
-                    onBack = { viewModel.openPlaylist(null) },
-                    onDeletePlaylist = { viewModel.deletePlaylist(openPlaylist.id) },
-                    onPlayTrack = viewModel::playTrack,
-                    onShufflePlay = {
-                        val shuffled = uiState.openPlaylistTracks.shuffled()
-                        shuffled.firstOrNull()?.let { viewModel.playTrack(it, shuffled, openPlaylist.name) }
-                    },
-                    onDownloadAll = { viewModel.downloadAll(uiState.openPlaylistTracks) },
-                    onMoveTrack = { from, to -> viewModel.moveTrackInPlaylist(openPlaylist.id, from, to) },
-                    onRemoveTrack = { trackId -> viewModel.removeTrackFromPlaylist(openPlaylist.id, trackId) },
-                    contentBottomPadding = bottomClearance,
-                    predictiveBackProgress = playlistBackProgress.value,
-                    predictiveBackSwipeFromLeft = playlistBackFromLeft,
-                )
-            }
-        }
-
-        // Bottom dock: Android M3 undoable Snackbar + floating Mini-Player + M3 Navigation Bar
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            AnimatedVisibility(
-                visible = uiState.snackbar != null,
-                enter = fadeIn(tween(if (reducedMotion) 0 else 180, easing = LowfreqMotion.EaseOut)) +
-                    slideInVertically(
-                        initialOffsetY = { it / 2 },
-                        animationSpec = tween(if (reducedMotion) 0 else 180, easing = LowfreqMotion.EaseOut),
-                    ),
-                exit = fadeOut(tween(if (reducedMotion) 0 else 140)),
-                modifier = Modifier.padding(bottom = 10.dp),
+        Column(Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .nestedScroll(scroll)
+                    .statusBarsPadding(),
             ) {
-                val active = uiState.snackbar ?: lastSnackbar
-                if (active != null) {
-                    AndroidSnackbar(
-                        message = active.message,
-                        actionLabel = active.actionLabel,
-                        onAction = if (active.actionLabel != null) viewModel::performSnackbarAction else null,
+                Crossfade(
+                    targetState = activeTab,
+                    animationSpec = tween(
+                        durationMillis = if (reducedMotion) 0 else 180,
+                        easing = LowfreqMotion.EaseOut,
+                    ),
+                    label = "rootTabs",
+                ) { tab ->
+                    when (tab) {
+                        0 -> HomeScreen(
+                            uiState = uiState,
+                            activeTrackId = playback.currentTrack?.id,
+                            onSelectMode = viewModel::selectMode,
+                            onRefresh = viewModel::refreshHome,
+                            onTogglePolarity = viewModel::togglePolarity,
+                            onPlayTrack = viewModel::playTrack,
+                            onTrackMore = viewModel::openTrackActions,
+                            contentBottomPadding = 0.dp,
+                            listState = homeListState,
+                        )
+
+                        1 -> SearchScreen(
+                            uiState = uiState,
+                            activeTrackId = playback.currentTrack?.id,
+                            onQueryChange = viewModel::onSearchQueryChange,
+                            onFilter = viewModel::selectSearchFilter,
+                            onOpen = viewModel::openCatalog,
+                            onBack = { viewModel.closeCatalog(all = false) },
+                            onSubmitSearch = viewModel::submitSearch,
+                            onDeleteHistory = viewModel::deleteSearchHistoryItem,
+                            onPlayTrack = viewModel::playTrack,
+                            onTrackMore = viewModel::openTrackActions,
+                            contentBottomPadding = 0.dp,
+                        )
+
+                        2 -> LibraryScreen(
+                            uiState = uiState,
+                            activeTrackId = playback.currentTrack?.id,
+                            onCreatePlaylist = viewModel::openCreatePlaylistDialog,
+                            onOpenPlaylist = viewModel::openPlaylist,
+                            onPlayTrack = viewModel::playTrack,
+                            onTrackMore = viewModel::openTrackActions,
+                            contentBottomPadding = 0.dp,
+                        )
+
+                        3 -> SettingsScreen(
+                            uiState = uiState,
+                            onSelectTheme = viewModel::selectTheme,
+                            onToggleHaptics = viewModel::toggleHaptics,
+                            onClearSearchHistory = viewModel::clearSearchHistory,
+                            contentBottomPadding = 0.dp,
+                            listState = settingsListState,
+                        )
+                    }
+                }
+
+                if (openPlaylist != null) {
+                    PlaylistDetailScreen(
+                        playlist = openPlaylist,
+                        tracks = uiState.openPlaylistTracks,
+                        activeTrackId = playback.currentTrack?.id,
+                        onBack = { viewModel.openPlaylist(null) },
+                        onDeletePlaylist = { viewModel.deletePlaylist(openPlaylist.id) },
+                        onPlayTrack = viewModel::playTrack,
+                        onShufflePlay = {
+                            val shuffled = uiState.openPlaylistTracks.shuffled()
+                            shuffled.firstOrNull()?.let { viewModel.playTrack(it, shuffled, openPlaylist.name) }
+                        },
+                        onDownloadAll = { viewModel.downloadAll(uiState.openPlaylistTracks) },
+                        onMoveTrack = { from, to -> viewModel.moveTrackInPlaylist(openPlaylist.id, from, to) },
+                        onRemoveTrack = { trackId -> viewModel.removeTrackFromPlaylist(openPlaylist.id, trackId) },
+                        contentBottomPadding = 0.dp,
+                        predictiveBackProgress = playlistBackProgress.value,
+                        predictiveBackSwipeFromLeft = playlistBackFromLeft,
                     )
                 }
             }
 
+            // Bottom dock: Android M3 undoable Snackbar + floating Mini-Player + M3 Navigation Bar
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.ground)
-                    .navigationBarsPadding(),
+                    .fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 AnimatedVisibility(
-                    visible = playback.currentTrack != null,
-                    enter = fadeIn(tween(if (reducedMotion) 0 else 200, easing = LowfreqMotion.EaseOut)) +
-                        expandVertically(tween(if (reducedMotion) 0 else 220, easing = LowfreqMotion.EaseOut)),
-                    exit = fadeOut(tween(if (reducedMotion) 0 else 150)) +
-                        shrinkVertically(tween(if (reducedMotion) 0 else 180)),
+                    visible = uiState.snackbar != null,
+                    enter = fadeIn(tween(if (reducedMotion) 0 else 180, easing = LowfreqMotion.EaseOut)) +
+                        slideInVertically(
+                            initialOffsetY = { it / 2 },
+                            animationSpec = tween(if (reducedMotion) 0 else 180, easing = LowfreqMotion.EaseOut),
+                        ),
+                    exit = fadeOut(tween(if (reducedMotion) 0 else 140)),
+                    modifier = Modifier.padding(bottom = 10.dp),
                 ) {
-                    MiniPlayerBar(
-                        playback = playback,
-                        onExpand = { playerExpanded = true },
-                        onTogglePlayPause = viewModel::togglePlayPause,
-                        onSkipNext = viewModel::skipNext,
-                        onSkipPrevious = viewModel::skipPrevious,
-                        modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
-                    )
+                    val active = uiState.snackbar ?: lastSnackbar
+                    if (active != null) {
+                        AndroidSnackbar(
+                            message = active.message,
+                            actionLabel = active.actionLabel,
+                            onAction = if (active.actionLabel != null) viewModel::performSnackbarAction else null,
+                        )
+                    }
                 }
 
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = colors.hairline.copy(alpha = 0.8f),
-                )
-
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(68.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .background(colors.ground)
+                        .navigationBarsPadding(),
                 ) {
-                    BottomNavItem(
-                        icon = LowfreqIcons.Home,
-                        label = "home",
-                        selected = activeTab == 0 && openPlaylist == null,
-                        onClick = {
-                            if (activeTab == 0 && openPlaylist == null) {
-                                scope.launch {
-                                    if (reducedMotion) {
-                                        homeListState.scrollToItem(0)
+                    AnimatedVisibility(
+                        visible = playback.currentTrack != null,
+                        enter = fadeIn(tween(if (reducedMotion) 0 else 200, easing = LowfreqMotion.EaseOut)) +
+                            expandVertically(tween(if (reducedMotion) 0 else 220, easing = LowfreqMotion.EaseOut)),
+                        exit = fadeOut(tween(if (reducedMotion) 0 else 150)) +
+                            shrinkVertically(tween(if (reducedMotion) 0 else 180)),
+                    ) {
+                        MiniPlayerBar(
+                            playback = playback,
+                            onExpand = { playerExpanded = true },
+                            onTogglePlayPause = viewModel::togglePlayPause,
+                            onSkipNext = viewModel::skipNext,
+                            onSkipPrevious = viewModel::skipPrevious,
+                            modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
+                        )
+                    }
+
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = colors.hairline.copy(alpha = 0.8f),
+                    )
+
+                    AnimatedVisibility(
+                        visible = navVisible,
+                        enter = expandVertically(tween(if (reducedMotion) 0 else 180)),
+                        exit = shrinkVertically(tween(if (reducedMotion) 0 else 160)),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(68.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            BottomNavItem(
+                                icon = LowfreqIcons.Home,
+                                label = "home",
+                                selected = activeTab == 0 && openPlaylist == null,
+                                onClick = {
+                                    if (activeTab == 0 && openPlaylist == null) {
+                                        scope.launch {
+                                            if (reducedMotion) {
+                                                homeListState.scrollToItem(0)
+                                            } else {
+                                                homeListState.animateScrollToItem(0)
+                                            }
+                                        }
                                     } else {
-                                        homeListState.animateScrollToItem(0)
+                                        viewModel.openPlaylist(null)
+                                        activeTab = 0
                                     }
-                                }
-                            } else {
-                                viewModel.openPlaylist(null)
-                                activeTab = 0
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    BottomNavItem(
-                        icon = LowfreqIcons.Search,
-                        label = "search",
-                        selected = activeTab == 1 && openPlaylist == null,
-                        onClick = {
-                            viewModel.openPlaylist(null)
-                            if (activeTab == 1) viewModel.closeCatalog()
-                            activeTab = 1
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    BottomNavItem(
-                        icon = LowfreqIcons.Library,
-                        label = "archive",
-                        selected = activeTab == 2 || openPlaylist != null,
-                        onClick = {
-                            viewModel.openPlaylist(null)
-                            activeTab = 2
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    BottomNavItem(
-                        icon = LowfreqIcons.Sliders,
-                        label = "settings",
-                        selected = activeTab == 3 && openPlaylist == null,
-                        onClick = {
-                            if (activeTab == 3 && openPlaylist == null) {
-                                scope.launch {
-                                    if (reducedMotion) {
-                                        settingsListState.scrollToItem(0)
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                            BottomNavItem(
+                                icon = LowfreqIcons.Search,
+                                label = "search",
+                                selected = activeTab == 1 && openPlaylist == null,
+                                onClick = {
+                                    viewModel.openPlaylist(null)
+                                    if (activeTab == 1) viewModel.closeCatalog()
+                                    activeTab = 1
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                            BottomNavItem(
+                                icon = LowfreqIcons.Library,
+                                label = "archive",
+                                selected = activeTab == 2 || openPlaylist != null,
+                                onClick = {
+                                    viewModel.openPlaylist(null)
+                                    activeTab = 2
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                            BottomNavItem(
+                                icon = LowfreqIcons.Sliders,
+                                label = "settings",
+                                selected = activeTab == 3 && openPlaylist == null,
+                                onClick = {
+                                    if (activeTab == 3 && openPlaylist == null) {
+                                        scope.launch {
+                                            if (reducedMotion) {
+                                                settingsListState.scrollToItem(0)
+                                            } else {
+                                                settingsListState.animateScrollToItem(0)
+                                            }
+                                        }
                                     } else {
-                                        settingsListState.animateScrollToItem(0)
+                                        viewModel.openPlaylist(null)
+                                        activeTab = 3
                                     }
-                                }
-                            } else {
-                                viewModel.openPlaylist(null)
-                                activeTab = 3
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -465,7 +508,7 @@ private fun LowfreqRoot(
                 onDeleteDownload = viewModel::deleteDownload,
                 onJumpToQueue = viewModel::jumpToQueueIndex,
                 onRemoveFromQueue = viewModel::removeFromQueue,
-                onAddToPlaylist = viewModel::startAddToPlaylist,
+                onTrackMore = viewModel::openTrackActions,
                 predictiveBackProgress = playerBackProgress.value,
             )
         }
@@ -475,6 +518,8 @@ private fun LowfreqRoot(
             TrackActionSheet(
                 track = track,
                 onDismiss = viewModel::dismissTrackActions,
+                dismissed = uiState.feedback.rejects(track),
+                onToggleInterest = { viewModel.toggleInterest(track) },
                 onPlayNext = { viewModel.playNext(track) },
                 onToggleLike = { viewModel.toggleLike(track) },
                 onDownload = { viewModel.downloadTrack(track) },

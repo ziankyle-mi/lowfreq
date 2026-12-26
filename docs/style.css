@@ -174,28 +174,6 @@ strong::after {
 .download:active { color: #d0cec7; }
 .download:focus-visible { outline-color: white; }
 
-#update-note {
-  position: absolute;
-  top: calc(58% + 1.75rem);
-  inset-inline: 5%;
-  max-width: 24rem;
-  margin: auto;
-  color: #f7f6f2;
-  text-shadow: 0 1px 4px #030303;
-  text-wrap: balance;
-  font-size: .8125rem;
-  line-height: 1.45;
-}
-
-@media (max-height: 760px) {
-  #update-note {
-    top: auto;
-    bottom: max(3%, env(safe-area-inset-bottom));
-    max-width: 36rem;
-  }
-  .description { display: none; }
-}
-
 .description {
   bottom: max(5%, env(safe-area-inset-bottom));
   color: #eceae5;
