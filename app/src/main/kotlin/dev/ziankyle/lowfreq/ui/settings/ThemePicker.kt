@@ -1,6 +1,7 @@
 package dev.ziankyle.lowfreq.ui.settings
 
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -62,6 +63,7 @@ internal fun ThemeSwitch(dark: Boolean, onToggle: () -> Unit) {
 @Composable
 internal fun ThemeRecord(theme: AppTheme) {
     val colors = lowfreqColors
+    val reducedMotion = LocalReducedMotion.current
     Box(Modifier.padding(horizontal = 20.dp).fillMaxWidth().heightIn(min = 154.dp)
         .clip(RoundedCornerShape(10.dp)).background(colors.surface).clipToBounds()) {
         Canvas(Modifier.matchParentSize()) {
@@ -78,10 +80,18 @@ internal fun ThemeRecord(theme: AppTheme) {
         Column(Modifier.align(Alignment.CenterStart).fillMaxWidth(.56f).padding(16.dp)) {
             Text("current theme", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
             Spacer(Modifier.height(14.dp))
-            Text(theme.displayName, style = MaterialTheme.typography.headlineMedium, color = colors.inkPrimary)
-            Spacer(Modifier.height(3.dp))
-            Text(listOfNotNull(theme.kanji, theme.subtitle).joinToString("  ·  "),
-                style = MaterialTheme.typography.bodyMedium, color = colors.inkSecondary)
+            Crossfade(
+                targetState = theme,
+                animationSpec = tween(if (reducedMotion) 0 else 180, easing = LowfreqMotion.EaseOut),
+                label = "themeRecordLabel",
+            ) { activeTheme ->
+                Column {
+                    Text(activeTheme.displayName, style = MaterialTheme.typography.headlineMedium, color = colors.inkPrimary)
+                    Spacer(Modifier.height(3.dp))
+                    Text(listOfNotNull(activeTheme.kanji, activeTheme.subtitle).joinToString("  ·  "),
+                        style = MaterialTheme.typography.bodyMedium, color = colors.inkSecondary)
+                }
+            }
         }
     }
 }

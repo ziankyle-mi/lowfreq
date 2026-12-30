@@ -61,7 +61,7 @@ internal fun CatalogScreen(
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
 
-        LazyColumn(contentPadding = PaddingValues(bottom = bottom + 34.dp)) {
+        LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = bottom + 34.dp)) {
             item {
                 if (album) {
                     Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {

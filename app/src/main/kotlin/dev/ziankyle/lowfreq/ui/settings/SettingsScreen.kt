@@ -26,6 +26,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -35,15 +38,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.ziankyle.lowfreq.core.feedback.LocalTactile
 import dev.ziankyle.lowfreq.core.model.AppTheme
+import dev.ziankyle.lowfreq.core.model.Track
+import dev.ziankyle.lowfreq.core.model.formatDuration
 import dev.ziankyle.lowfreq.core.model.formatStorageSize
 import dev.ziankyle.lowfreq.ui.LowfreqUiState
 import dev.ziankyle.lowfreq.ui.components.SectionHeader
@@ -67,14 +75,39 @@ fun SettingsScreen(
     onClearSearchHistory: () -> Unit,
     contentBottomPadding: Dp,
     listState: LazyListState = rememberLazyListState(),
+    sleepRemainingMs: Long = 0L,
+    currentTrackId: String? = null,
+    onSetSleepTimer: (Int) -> Unit = {},
+    onDeleteDownload: (String) -> Unit = {},
 ) {
     val colors = lowfreqColors
+    val context = LocalContext.current
+    val version = remember(context) {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
+    }
     val tactile = LocalTactile.current
     var filter by rememberSaveable { mutableStateOf(ThemeFilter.ALL) }
     val themes = AppTheme.entries.filter {
         filter == ThemeFilter.ALL || it.isDark == (filter == ThemeFilter.DARK)
     }
-    val readyOfflineCount = uiState.downloadedTracks.count { it.isOfflineReady }
+    val readyTracks = uiState.downloadedTracks.filter { it.isOfflineReady }
+    val readyOfflineCount = readyTracks.size
+    var showStorage by rememberSaveable { mutableStateOf(false) }
+    var showTimer by rememberSaveable { mutableStateOf(false) }
+    if (showStorage) OfflineStorageDialog(
+        tracks = readyTracks,
+        currentTrackId = currentTrackId,
+        onDismiss = { showStorage = false },
+        onDelete = onDeleteDownload,
+    )
+    if (showTimer) SleepTimerDialog(
+        remainingMs = sleepRemainingMs,
+        onDismiss = { showTimer = false },
+        onSelect = { minutes ->
+            onSetSleepTimer(minutes)
+            showTimer = false
+        },
+    )
 
     LazyColumn(
         state = listState,
@@ -120,9 +153,11 @@ fun SettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 58.dp)
-                        .clickable(role = Role.Switch) {
-                            onToggleHaptics()
-                        }
+                        .toggleable(
+                            value = uiState.hapticsEnabled,
+                            role = Role.Switch,
+                            onValueChange = { onToggleHaptics() },
+                        )
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -154,6 +189,7 @@ fun SettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 56.dp)
+                        .clickable(role = Role.Button) { showStorage = true }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -166,7 +202,7 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "$readyOfflineCount tracks stored locally",
+                            text = "$readyOfflineCount tracks · manage storage",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.inkSecondary,
                         )
@@ -175,6 +211,31 @@ fun SettingsScreen(
                         text = formatStorageSize(uiState.totalOfflineBytes),
                         style = MonoMetaStyle,
                         color = colors.inkPrimary,
+                    )
+                }
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    thickness = 0.75.dp,
+                    color = colors.hairline.copy(alpha = 0.7f),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .clickable(role = Role.Button) { showTimer = true }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("sleep timer", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                        Spacer(Modifier.height(2.dp))
+                        Text("pause playback automatically", style = MaterialTheme.typography.bodyMedium, color = colors.inkSecondary)
+                    }
+                    Text(
+                        if (sleepRemainingMs > 0L) formatDuration(sleepRemainingMs + 999L) else "off",
+                        style = MonoMetaStyle,
+                        color = if (sleepRemainingMs > 0L) colors.accent else colors.inkSecondary,
                     )
                 }
 
@@ -234,16 +295,19 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top,
             ) {
                 Text(
-                    text = "lowfreq · 1.3.0",
+                    text = listOfNotNull("lowfreq", version).joinToString(" · "),
+                    modifier = Modifier.weight(1f),
                     style = MonoMetaStyle,
                     color = colors.inkMuted,
                 )
                 Text(
                     text = "local-first · zero telemetry",
+                    modifier = Modifier.weight(1.5f),
+                    textAlign = TextAlign.End,
                     style = MonoMetaStyle,
                     color = colors.inkMuted,
                 )
@@ -300,4 +364,92 @@ private fun ArchitecturalToggle(
                 .background(thumbColor),
         )
     }
+}
+
+
+@Composable
+private fun OfflineStorageDialog(
+    tracks: List<Track>,
+    currentTrackId: String?,
+    onDismiss: () -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    val colors = lowfreqColors
+    var pendingId by rememberSaveable { mutableStateOf<String?>(null) }
+    val pending = tracks.firstOrNull { it.id == pendingId }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("offline storage") },
+        text = {
+            Column {
+                Text(
+                    "${tracks.size} tracks · ${formatStorageSize(tracks.sumOf { it.fileSizeBytes })}",
+                    style = MonoMetaStyle,
+                    color = colors.inkSecondary,
+                )
+                Spacer(Modifier.height(12.dp))
+                if (tracks.isEmpty()) Text("no offline tracks to manage")
+                else LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                    items(tracks, key = { it.id }) { track ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(track.title, maxLines = 2, style = MaterialTheme.typography.titleSmall)
+                                Text(formatStorageSize(track.fileSizeBytes), style = MonoMetaStyle, color = colors.inkSecondary)
+                            }
+                            TextButton(
+                                enabled = track.id != currentTrackId,
+                                onClick = { pendingId = track.id },
+                            ) { Text(if (track.id == currentTrackId) "in use" else "remove") }
+                        }
+                        HorizontalDivider(color = colors.hairline)
+                    }
+                }
+                if (pending != null) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("Remove ${pending.title} from offline storage? You can download it again.")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (pending != null) {
+                        onDelete(pending.id)
+                        pendingId = null
+                    } else onDismiss()
+                },
+                enabled = pending == null || pending.id != currentTrackId,
+            ) { Text(if (pending == null) "done" else "remove file") }
+        },
+        dismissButton = {
+            if (pending != null) TextButton(onClick = { pendingId = null }) { Text("cancel") }
+        },
+    )
+}
+
+@Composable
+private fun SleepTimerDialog(
+    remainingMs: Long,
+    onDismiss: () -> Unit,
+    onSelect: (Int) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("sleep timer") },
+        text = {
+            Column {
+                Text(if (remainingMs > 0L) "${formatDuration(remainingMs + 999L)} remaining" else "Pause music after a set time.")
+                listOf(15, 30, 60).forEach { minutes ->
+                    TextButton(onClick = { onSelect(minutes) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("$minutes minutes")
+                    }
+                }
+                if (remainingMs > 0L) TextButton(onClick = { onSelect(0) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("turn off timer")
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("close") } },
+    )
 }

@@ -3,6 +3,7 @@ package dev.ziankyle.lowfreq.core.playback
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
@@ -28,6 +29,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 class PlayerController(
     private val context: Context,
@@ -40,6 +46,12 @@ class PlayerController(
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
     private var controller: MediaController? = null
+    private val connectionLock = Mutex()
+    private val checkpointPreferences = context.getSharedPreferences("playback_checkpoint", Context.MODE_PRIVATE)
+    private var lastCheckpoint: PlaybackCheckpoint? = null
+    private var lastCheckpointAt = 0L
+    private var restoredAwaitingPlay = false
+    private var sleepJob: Job? = null
     private var positionJob: Job? = null
     private var prefetchJob: Job? = null
     private var lastAutoRetriedId: String? = null
@@ -106,6 +118,10 @@ class PlayerController(
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             syncStateFromPlayer()
             if (isPlaying) {
+                if (restoredAwaitingPlay) {
+                    restoredAwaitingPlay = false
+                    _state.value.currentTrack?.let(::beginTrackedPlay)
+                }
                 if (activePlaySegmentStartMs == 0L && activeEventTrackId != null) {
                     activePlaySegmentStartMs = System.currentTimeMillis()
                 }
@@ -115,6 +131,10 @@ class PlayerController(
                 pauseListenAccumulation()
                 stopPositionTicker()
             }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            syncStateFromPlayer()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -133,11 +153,20 @@ class PlayerController(
             syncStateFromPlayer()
             prefetchNextTrack()
             val trackId = incomingId ?: return
+            if (restoredAwaitingPlay && controller?.isPlaying != true) return
             if (trackId == activeEventTrackId) return
             val track = queueTracks.firstOrNull { it.id == trackId }
                 ?: database.getTrack(trackId)
                 ?: return
             beginTrackedPlay(track)
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            syncStateFromPlayer()
         }
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
@@ -151,7 +180,7 @@ class PlayerController(
         override fun onPlayerError(error: PlaybackException) {
             val c = controller
             val activeId = c?.currentMediaItem?.mediaId
-            if (activeId != null && activeId != lastAutoRetriedId) {
+            if (activeId != null && activeId != lastAutoRetriedId && c.playWhenReady) {
                 lastAutoRetriedId = activeId
                 val resumePos = c.currentPosition.coerceAtLeast(0L)
                 streamResolver.invalidate(activeId)
@@ -165,32 +194,28 @@ class PlayerController(
                 it.copy(
                     isPlaying = false,
                     isBuffering = false,
-                    errorMessage = "connection drop — tap play or seek to retry",
+                    errorMessage = when (error.errorCode) {
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "connection lost · check internet"
+                        PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "offline file missing"
+                        else -> "could not play this track"
+                    },
                 )
             }
         }
     }
 
     init {
-        scope.launch(Dispatchers.IO) {
+        scope.launch {
             database.changes.collect {
-                refreshQueueMetadataFromDb()
+                val known = withContext(Dispatchers.IO) { database.getAllKnownTracksMap() }
+                refreshQueueMetadataFromDb(known)
             }
         }
     }
 
     fun connect() {
-        if (controller != null) return
-        scope.launch {
-            runCatching {
-                val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-                val built = MediaController.Builder(context, token).buildAsync().await()
-                controller = built
-                built.addListener(playerListener)
-                syncStateFromPlayer()
-                if (built.isPlaying) startPositionTicker()
-            }
-        }
+        scope.launch { connectAndWait() }
     }
 
     fun playTrack(
@@ -216,6 +241,8 @@ class PlayerController(
             if (activeEventTrackId != null && activeEventTrackId != track.id) {
                 flushActivePlayEngagement(leftTrackExplicitly = true)
             }
+            restoredAwaitingPlay = false
+            lastAutoRetriedId = null
             beginTrackedPlay(track)
 
             c.setMediaItems(mediaItems, startIndex, 0L)
@@ -246,11 +273,46 @@ class PlayerController(
      */
     fun togglePlayPause() {
         val c = controller ?: return
-        if (c.isPlaying) {
+        if (_state.value.errorMessage != null) {
+            retryPlayback()
+        } else if (c.playWhenReady && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED) {
             c.pause()
         } else {
             if (c.volume < 1f) c.volume = 1f
+            if (c.playbackState == Player.STATE_IDLE && c.mediaItemCount > 0) c.prepare()
+            if (c.playbackState == Player.STATE_ENDED) c.seekTo(0L)
             c.play()
+        }
+    }
+
+    fun retryPlayback() {
+        val c = controller ?: return
+        val id = c.currentMediaItem?.mediaId ?: return
+        streamResolver.invalidate(id)
+        lastAutoRetriedId = null
+        _state.update { it.copy(errorMessage = null, isBuffering = true) }
+        c.prepare()
+        c.play()
+    }
+
+    fun setSleepTimer(minutes: Int) {
+        if (minutes !in listOf(0, 15, 30, 60)) return
+        sleepJob?.cancel()
+        if (minutes == 0) {
+            _state.update { it.copy(sleepRemainingMs = 0L) }
+            return
+        }
+        val deadline = SystemClock.elapsedRealtime() + minutes * 60_000L
+        sleepJob = scope.launch {
+            while (isActive) {
+                val remaining = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                _state.update { it.copy(sleepRemainingMs = remaining) }
+                if (remaining == 0L) {
+                    controller?.pause()
+                    return@launch
+                }
+                delay(minOf(1000L, remaining))
+            }
         }
     }
 
@@ -323,8 +385,8 @@ class PlayerController(
     fun removeFromQueue(index: Int) {
         val c = controller ?: return
         if (index in 0 until c.mediaItemCount && index != c.currentMediaItemIndex) {
-            c.removeMediaItem(index)
             if (index in queueTracks.indices) queueTracks.removeAt(index)
+            c.removeMediaItem(index)
             syncStateFromPlayer()
         }
     }
@@ -333,30 +395,72 @@ class PlayerController(
         _state.update { it.copy(errorMessage = null) }
     }
 
-    private suspend fun connectAndWait() {
-        if (controller != null) return
+    private suspend fun connectAndWait() = connectionLock.withLock {
+        if (controller != null) return@withLock
         runCatching {
             val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
             val built = MediaController.Builder(context, token).buildAsync().await()
+            if (built.mediaItemCount == 0) {
+                val saved = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val raw = checkpointPreferences.getString("queue", null) ?: return@runCatching null
+                        Json.decodeFromString<PlaybackCheckpoint>(raw).takeIf { it.isValid() }
+                    }.getOrNull()?.let { checkpoint ->
+                        val known = database.getAllKnownTracksMap()
+                        checkpoint.copy(queue = checkpoint.queue.map { known[it.id] ?: it })
+                    }
+                }
+                if (saved != null) {
+                    queueTracks.addAll(saved.queue)
+                    restoredAwaitingPlay = true
+                    built.pause()
+                    built.setMediaItems(saved.queue.map { it.toMediaItem() }, saved.index, saved.positionMs)
+                    built.shuffleModeEnabled = saved.shuffleEnabled
+                    built.repeatMode = when (saved.repeatMode) {
+                        RepeatMode.ALL.name -> Player.REPEAT_MODE_ALL
+                        RepeatMode.ONE.name -> Player.REPEAT_MODE_ONE
+                        else -> Player.REPEAT_MODE_OFF
+                    }
+                    _state.update { it.copy(sourceLabel = saved.sourceLabel) }
+                }
+            }
             controller = built
             built.addListener(playerListener)
+            syncStateFromPlayer()
+            if (built.isPlaying) startPositionTicker()
         }
+        Unit
     }
 
-    private fun refreshQueueMetadataFromDb() {
+    private fun refreshQueueMetadataFromDb(known: Map<String, Track>) {
         if (queueTracks.isEmpty()) return
-        val known = database.getAllKnownTracksMap()
         var changed = false
+        val c = controller
         for (i in queueTracks.indices) {
-            val fresh = known[queueTracks[i].id]
-            if (fresh != null && fresh != queueTracks[i]) {
+            val previous = queueTracks[i]
+            val fresh = known[previous.id]
+            if (fresh != null && fresh != previous) {
                 queueTracks[i] = fresh
                 changed = true
+                // Do not interrupt the audible track; regenerate future sources if a file was removed.
+                if (previous.localPath != fresh.localPath && c != null &&
+                    i < c.mediaItemCount && i != c.currentMediaItemIndex) {
+                    c.replaceMediaItem(i, fresh.toMediaItem())
+                }
             }
         }
-        if (changed) {
-            scope.launch { syncStateFromPlayer() }
-        }
+        if (changed) syncStateFromPlayer()
+    }
+
+    private fun persistCheckpoint() {
+        val checkpoint = PlaybackCheckpoint.from(_state.value)
+        if (checkpoint == lastCheckpoint) return
+        lastCheckpoint = checkpoint
+        lastCheckpointAt = SystemClock.elapsedRealtime()
+        val editor = checkpointPreferences.edit()
+        if (checkpoint == null) editor.remove("queue")
+        else editor.putString("queue", Json.encodeToString(checkpoint))
+        editor.apply()
     }
 
     private fun syncStateFromPlayer() {
@@ -383,6 +487,7 @@ class PlayerController(
                 queue = queueTracks.toList(),
                 currentIndex = index,
                 isPlaying = c.isPlaying,
+                playWhenReady = c.playWhenReady,
                 isBuffering = c.playbackState == Player.STATE_BUFFERING,
                 positionMs = c.currentPosition.coerceAtLeast(0L),
                 durationMs = duration,
@@ -391,6 +496,7 @@ class PlayerController(
                 errorMessage = if (c.playbackState == Player.STATE_READY) null else it.errorMessage,
             )
         }
+        persistCheckpoint()
     }
 
     private fun prefetchNextTrack() {
@@ -425,6 +531,7 @@ class PlayerController(
                             )
                         }
                     }
+                    if (SystemClock.elapsedRealtime() - lastCheckpointAt >= 5000L) persistCheckpoint()
                 }
                 delay(250L)
             }

@@ -18,6 +18,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -96,6 +98,7 @@ fun NowPlayingOverlay(
     onRemoveFromQueue: (Int) -> Unit,
     onTrackMore: (Track) -> Unit,
     predictiveBackProgress: Float = 0f,
+    onRetryPlayback: () -> Unit = onTogglePlayPause,
 ) {
     val track = playback.currentTrack ?: return
     val colors = lowfreqColors
@@ -215,6 +218,12 @@ fun NowPlayingOverlay(
                         style = MonoMetaStyle,
                         color = colors.inkSecondary,
                     )
+                    if (playback.sleepRemainingMs > 0L) {
+                        Text(
+                            "sleep · ${formatMonoTime(playback.sleepRemainingMs + 999L)}",
+                            style = MonoMetaStyle, color = colors.accent,
+                        )
+                    }
                     if (track.isOfflineReady) {
                         Spacer(Modifier.height(2.dp))
                         Row(
@@ -260,7 +269,7 @@ fun NowPlayingOverlay(
         ) { mode ->
             when (mode) {
                 PlayerSubView.ARTWORK -> {
-                    Box(
+                    BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxSize()
                             .then(dismissGestureModifier)
@@ -280,7 +289,7 @@ fun NowPlayingOverlay(
                                 contentDescription = track.title,
                                 cornerRadius = 18.dp,
                                 modifier = Modifier
-                                    .fillMaxWidth()
+                                    .size(minOf(maxWidth, maxHeight))
                                     .graphicsLayer {
                                         scaleX = artworkScale
                                         scaleY = artworkScale
@@ -399,12 +408,14 @@ fun NowPlayingOverlay(
         }
 
         if (playback.errorMessage != null) {
-            Text(
-                text = playback.errorMessage,
-                style = MonoMetaStyle,
-                color = colors.accent,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
-            )
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(playback.errorMessage, style = MonoMetaStyle, color = colors.accent,
+                    modifier = Modifier.weight(1f))
+                TextButton(onClick = onRetryPlayback) { Text("retry") }
+            }
         }
 
         Spacer(Modifier.height(10.dp))
@@ -461,7 +472,7 @@ fun NowPlayingOverlay(
             )
 
             PrimaryPlayPauseButton(
-                isPlaying = playback.isPlaying,
+                isPlaying = playback.transportPlaying,
                 onClick = {
                     tactile?.click()
                     onTogglePlayPause()

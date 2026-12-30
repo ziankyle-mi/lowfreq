@@ -153,17 +153,21 @@ fun MiniPlayerBar(
             Spacer(Modifier.width(12.dp))
 
             AnimatedContent(
-                targetState = track.id to (if (playback.isBuffering) "loading..." else track.artist),
+                targetState = track.title to when {
+                    playback.errorMessage != null -> "playback failed · tap play to retry"
+                    playback.isBuffering -> "loading..."
+                    else -> track.artist
+                },
                 transitionSpec = {
                     fadeIn(tween(180, easing = LowfreqMotion.EaseOut)) togetherWith
                         fadeOut(tween(120, easing = LowfreqMotion.EaseOut))
                 },
                 modifier = Modifier.weight(1f),
                 label = "miniTrackMeta",
-            ) { (_, subtitle) ->
+            ) { (title, subtitle) ->
                 Column {
                     Text(
-                        text = track.title,
+                        text = title,
                         style = MaterialTheme.typography.titleSmall,
                         color = colors.inkPrimary,
                         maxLines = 1,
@@ -181,7 +185,7 @@ fun MiniPlayerBar(
             }
 
             AnimatedContent(
-                targetState = playback.isPlaying,
+                targetState = playback.transportPlaying,
                 transitionSpec = {
                     (fadeIn(tween(120, easing = LowfreqMotion.EaseOut)) +
                         scaleIn(initialScale = 0.84f, animationSpec = tween(140, easing = LowfreqMotion.EaseOut))) togetherWith

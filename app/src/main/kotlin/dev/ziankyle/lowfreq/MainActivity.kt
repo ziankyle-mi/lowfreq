@@ -68,6 +68,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -229,12 +230,13 @@ private fun LowfreqRoot(
     LaunchedEffect(uiState.searchQuery, uiState.searchFilter, uiState.selectedMode) {
         navVisible = true
     }
+    // Settings keeps the dock stable so its final rows remain reachable.
     val scroll = remember(activeTab, openPlaylist?.id, uiState.pages.size, threshold) {
         object : NestedScrollConnection {
             private var distance = 0f
 
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                if (activeTab != 3 && source == NestedScrollSource.UserInput && available.y > 0f) {
                     distance = 0f
                     navVisible = true
                 }
@@ -242,7 +244,7 @@ private fun LowfreqRoot(
             }
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && consumed.y < 0f) {
+                if (activeTab != 3 && source == NestedScrollSource.UserInput && consumed.y < 0f) {
                     distance -= consumed.y
                     if (distance >= threshold) navVisible = false
                 }
@@ -262,7 +264,8 @@ private fun LowfreqRoot(
                     .weight(1f)
                     .fillMaxWidth()
                     .nestedScroll(scroll)
-                    .statusBarsPadding(),
+                    .statusBarsPadding()
+                    .clipToBounds(),
             ) {
                 Crossfade(
                     targetState = activeTab,
@@ -316,6 +319,10 @@ private fun LowfreqRoot(
                             onClearSearchHistory = viewModel::clearSearchHistory,
                             contentBottomPadding = 0.dp,
                             listState = settingsListState,
+                            sleepRemainingMs = playback.sleepRemainingMs,
+                            currentTrackId = playback.currentTrack?.id,
+                            onSetSleepTimer = viewModel::setSleepTimer,
+                            onDeleteDownload = viewModel::deleteDownload,
                         )
                     }
                 }
@@ -397,7 +404,7 @@ private fun LowfreqRoot(
                     )
 
                     AnimatedVisibility(
-                        visible = navVisible,
+                        visible = activeTab == 3 || navVisible,
                         enter = expandVertically(tween(if (reducedMotion) 0 else 180)),
                         exit = shrinkVertically(tween(if (reducedMotion) 0 else 160)),
                     ) {
@@ -510,6 +517,7 @@ private fun LowfreqRoot(
                 onRemoveFromQueue = viewModel::removeFromQueue,
                 onTrackMore = viewModel::openTrackActions,
                 predictiveBackProgress = playerBackProgress.value,
+                onRetryPlayback = viewModel::retryPlayback,
             )
         }
 

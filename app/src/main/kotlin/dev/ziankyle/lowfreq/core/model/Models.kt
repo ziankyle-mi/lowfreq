@@ -189,7 +189,11 @@ data class PlaybackUiState(
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val sourceLabel: String = "quick picks",
     val errorMessage: String? = null,
-)
+    val sleepRemainingMs: Long = 0L,
+    val playWhenReady: Boolean = false,
+) {
+    val transportPlaying: Boolean get() = isPlaying || (isBuffering && playWhenReady)
+}
 
 fun formatDuration(ms: Long): String {
     if (ms <= 0L) return "0:00"

@@ -631,6 +631,8 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
     }
 
     fun togglePlayPause() = app.playerController.togglePlayPause()
+    fun retryPlayback() = app.playerController.retryPlayback()
+    fun setSleepTimer(minutes: Int) = app.playerController.setSleepTimer(minutes)
     fun skipNext() = app.playerController.skipNext()
     fun skipPrevious() = app.playerController.skipPrevious()
     fun seekTo(ms: Long) = app.playerController.seekTo(ms)
@@ -677,6 +679,10 @@ class LowfreqViewModel(private val app: LowfreqApp) : ViewModel() {
     }
 
     fun deleteDownload(trackId: String) {
+        if (playback.value.currentTrack?.id == trackId) {
+            showSnackbar("switch tracks before removing this offline file")
+            return
+        }
         app.downloadManager.deleteDownload(trackId)
         showSnackbar("removed offline file")
     }
