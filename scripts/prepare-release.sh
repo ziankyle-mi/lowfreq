@@ -29,7 +29,7 @@ fi
 [[ -f "$UNSIGNED" ]]
 
 "$TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-pass "file:$PASS_FILE" \
-  --key-pass "file:$PASS_FILE" --v4-signing-enabled true \
+  --v4-signing-enabled true \
   --out "$STAGE/lowfreq.apk" "$UNSIGNED"
 
 old_cert="$("$TOOLS/apksigner" verify --print-certs docs/lowfreq.apk | grep '^Signer #1 certificate SHA-256 digest:')"

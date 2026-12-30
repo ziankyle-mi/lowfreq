@@ -1,6 +1,6 @@
 # Lowfreq 1.4.0
 
-Release candidate — publish only after the signed APK passes verification.
+Android 1.4.0 (version code 7).
 
 - Restore the last queue, track, position, shuffle and repeat settings locally. Restores paused.
 - Manage saved tracks and their storage usage from Settings; confirm individual removals.
